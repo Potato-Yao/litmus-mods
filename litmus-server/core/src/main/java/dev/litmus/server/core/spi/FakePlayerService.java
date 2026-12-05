@@ -20,6 +20,14 @@ public interface FakePlayerService {
     FakePlayerInfo spawn(FakePlayerSpawn request) throws FakePlayerException;
 
     /**
+     * Read the current physical state of one connected fake player.
+     *
+     * @throws FakePlayerException with {@code ERROR_CODE_PLAYER_NOT_FOUND} when no fake
+     *                             player with that name is connected.
+     */
+    FakePlayerBody body(String name) throws FakePlayerException;
+
+    /**
      * Remove a fake player previously spawned through this service.
      *
      * @throws FakePlayerException with {@code ERROR_CODE_PLAYER_NOT_FOUND} when no such

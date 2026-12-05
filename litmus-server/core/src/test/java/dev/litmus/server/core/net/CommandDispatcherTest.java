@@ -1,10 +1,13 @@
 package dev.litmus.server.core.net;
 
 import dev.litmus.server.core.protocol.ErrorCode;
+import dev.litmus.server.core.protocol.GetFakePlayerBodyRequest;
+import dev.litmus.server.core.protocol.GetFakePlayerBodyResponse;
 import dev.litmus.server.core.protocol.ListFakePlayersResponse;
 import dev.litmus.server.core.protocol.RemoveFakePlayerResponse;
 import dev.litmus.server.core.protocol.SpawnFakePlayerRequest;
 import dev.litmus.server.core.protocol.SpawnFakePlayerResponse;
+import dev.litmus.server.core.spi.FakePlayerBody;
 import dev.litmus.server.core.spi.FakePlayerException;
 import dev.litmus.server.core.spi.FakePlayerInfo;
 import dev.litmus.server.core.spi.FakePlayerService;
@@ -159,8 +162,50 @@ class CommandDispatcherTest {
     }
 
     @Test
+    void readsBodyOnTheServerThread() throws Exception {
+        dispatcher.handle(MessageType.SPAWN_FAKE_PLAYER, spawnRequest("bot01"));
+
+        Frame reply = dispatcher.handle(MessageType.GET_FAKE_PLAYER_BODY, bodyRequest("bot01"));
+
+        GetFakePlayerBodyResponse response = GetFakePlayerBodyResponse.parseFrom(reply.payload());
+        assertTrue(response.getOk());
+        assertEquals("bot01", response.getBody().getName());
+        assertEquals("minecraft:overworld", response.getBody().getDimension());
+        assertEquals(90.0, response.getBody().getYaw());
+        assertEquals("survival", response.getBody().getGameMode());
+        assertFalse(response.getBody().getFlying());
+        assertEquals(20.0f, response.getBody().getHealth());
+        assertEquals(20, response.getBody().getFoodLevel());
+        assertEquals(300, response.getBody().getAir());
+        assertEquals("fake-server-thread", service.lastBodyThread);
+    }
+
+    @Test
+    void reportsMissingBody() throws Exception {
+        Frame reply = dispatcher.handle(MessageType.GET_FAKE_PLAYER_BODY, bodyRequest("ghost"));
+
+        GetFakePlayerBodyResponse response = GetFakePlayerBodyResponse.parseFrom(reply.payload());
+        assertFalse(response.getOk());
+        assertEquals(ErrorCode.ERROR_CODE_PLAYER_NOT_FOUND, response.getError());
+    }
+
+    @Test
+    void rejectsInvalidNameForBodyQuery() throws Exception {
+        Frame reply = dispatcher.handle(MessageType.GET_FAKE_PLAYER_BODY, bodyRequest("bad name"));
+
+        GetFakePlayerBodyResponse response = GetFakePlayerBodyResponse.parseFrom(reply.payload());
+        assertFalse(response.getOk());
+        assertEquals(ErrorCode.ERROR_CODE_INVALID_NAME, response.getError());
+        assertNull(service.lastBodyThread);
+    }
+
+    @Test
     void ignoresUnknownFrameTypes() {
         assertNull(dispatcher.handle(0x7F, new byte[0]));
+    }
+
+    private static byte[] bodyRequest(String name) {
+        return GetFakePlayerBodyRequest.newBuilder().setName(name).build().toByteArray();
     }
 
     private static byte[] spawnRequest(String name) {
@@ -192,6 +237,7 @@ class CommandDispatcherTest {
         private final Map<String, FakePlayerInfo> players = new ConcurrentHashMap<>();
         private volatile ErrorCode failWith;
         private volatile String lastSpawnThread;
+        private volatile String lastBodyThread;
 
         @Override
         public FakePlayerInfo spawn(FakePlayerSpawn request) throws FakePlayerException {
@@ -209,6 +255,18 @@ class CommandDispatcherTest {
             players.put(info.name(), info);
             spawns.add(request);
             return info;
+        }
+
+        @Override
+        public FakePlayerBody body(String name) throws FakePlayerException {
+            lastBodyThread = Thread.currentThread().getName();
+            FakePlayerInfo info = players.get(name);
+            if (info == null) {
+                throw new FakePlayerException(ErrorCode.ERROR_CODE_PLAYER_NOT_FOUND, "no such fake player");
+            }
+            return new FakePlayerBody(info.name(), info.uuid(), info.dimension(),
+                    info.x(), info.y(), info.z(), 90.0, 0.0,
+                    "survival", false, 20.0f, 20, 300);
         }
 
         @Override

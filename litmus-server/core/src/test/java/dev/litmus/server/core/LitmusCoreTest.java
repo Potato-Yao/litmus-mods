@@ -6,12 +6,15 @@ import dev.litmus.server.core.net.FrameCodec;
 import dev.litmus.server.core.net.MessageType;
 import dev.litmus.server.core.protocol.ClientHello;
 import dev.litmus.server.core.protocol.ErrorCode;
+import dev.litmus.server.core.protocol.GetFakePlayerBodyRequest;
+import dev.litmus.server.core.protocol.GetFakePlayerBodyResponse;
 import dev.litmus.server.core.protocol.ListFakePlayersResponse;
 import dev.litmus.server.core.protocol.RemoveFakePlayerRequest;
 import dev.litmus.server.core.protocol.RemoveFakePlayerResponse;
 import dev.litmus.server.core.protocol.ServerHello;
 import dev.litmus.server.core.protocol.SpawnFakePlayerRequest;
 import dev.litmus.server.core.protocol.SpawnFakePlayerResponse;
+import dev.litmus.server.core.spi.FakePlayerBody;
 import dev.litmus.server.core.spi.FakePlayerException;
 import dev.litmus.server.core.spi.FakePlayerInfo;
 import dev.litmus.server.core.spi.FakePlayerService;
@@ -75,6 +78,13 @@ class LitmusCoreTest {
                 ListFakePlayersResponse listed = ListFakePlayersResponse.parseFrom(
                         talk.request(MessageType.LIST_FAKE_PLAYERS, new byte[0]).payload());
                 assertEquals(1, listed.getPlayersCount());
+
+                GetFakePlayerBodyResponse body = GetFakePlayerBodyResponse.parseFrom(
+                        talk.request(MessageType.GET_FAKE_PLAYER_BODY, bodyRequest("bot01")).payload());
+                assertTrue(body.getOk());
+                assertEquals("bot01", body.getBody().getName());
+                assertEquals(20, body.getBody().getFoodLevel());
+                assertEquals(300, body.getBody().getAir());
 
                 RemoveFakePlayerResponse removed = RemoveFakePlayerResponse.parseFrom(
                         talk.request(MessageType.REMOVE_FAKE_PLAYER, removeRequest("bot01")).payload());
@@ -195,6 +205,10 @@ class LitmusCoreTest {
                 .toByteArray();
     }
 
+    private static byte[] bodyRequest(String name) {
+        return GetFakePlayerBodyRequest.newBuilder().setName(name).build().toByteArray();
+    }
+
     private static byte[] removeRequest(String name) {
         return RemoveFakePlayerRequest.newBuilder().setName(name).build().toByteArray();
     }
@@ -264,6 +278,17 @@ class LitmusCoreTest {
                     request.dimension(), request.x(), request.y(), request.z());
             players.put(info.name(), info);
             return info;
+        }
+
+        @Override
+        public FakePlayerBody body(String name) throws FakePlayerException {
+            FakePlayerInfo info = players.get(name);
+            if (info == null) {
+                throw new FakePlayerException(ErrorCode.ERROR_CODE_PLAYER_NOT_FOUND, "no such fake player");
+            }
+            return new FakePlayerBody(info.name(), info.uuid(), info.dimension(),
+                    info.x(), info.y(), info.z(), 90.0, 0.0,
+                    "survival", false, 20.0f, 20, 300);
         }
 
         @Override

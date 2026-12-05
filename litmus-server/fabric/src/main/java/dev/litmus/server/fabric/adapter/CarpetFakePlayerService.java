@@ -2,6 +2,7 @@ package dev.litmus.server.fabric.adapter;
 
 import carpet.patches.EntityPlayerMPFake;
 import dev.litmus.server.core.protocol.ErrorCode;
+import dev.litmus.server.core.spi.FakePlayerBody;
 import dev.litmus.server.core.spi.FakePlayerException;
 import dev.litmus.server.core.spi.FakePlayerInfo;
 import dev.litmus.server.core.spi.FakePlayerService;
@@ -65,6 +66,30 @@ public final class CarpetFakePlayerService implements FakePlayerService {
                     "carpet refused to create the fake player");
         }
         return snapshot(player);
+    }
+
+    @Override
+    public FakePlayerBody body(String name) throws FakePlayerException {
+        requireServerThread();
+        ServerPlayer player = server.getPlayerList().getPlayerByName(name);
+        if (!(player instanceof EntityPlayerMPFake fake)) {
+            throw new FakePlayerException(ErrorCode.ERROR_CODE_PLAYER_NOT_FOUND,
+                    "no fake player named " + name + " is connected");
+        }
+        return new FakePlayerBody(
+                fake.getGameProfile().getName(),
+                fake.getUUID().toString(),
+                fake.getLevel().dimension().location().toString(),
+                fake.getX(),
+                fake.getY(),
+                fake.getZ(),
+                fake.getYRot(),
+                fake.getXRot(),
+                fake.gameMode.getGameModeForPlayer().getName(),
+                fake.getAbilities().flying,
+                fake.getHealth(),
+                fake.getFoodData().getFoodLevel(),
+                fake.getAirSupply());
     }
 
     @Override

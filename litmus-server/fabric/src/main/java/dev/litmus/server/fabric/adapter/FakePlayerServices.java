@@ -1,6 +1,7 @@
 package dev.litmus.server.fabric.adapter;
 
 import dev.litmus.server.core.protocol.ErrorCode;
+import dev.litmus.server.core.spi.FakePlayerBody;
 import dev.litmus.server.core.spi.FakePlayerException;
 import dev.litmus.server.core.spi.FakePlayerInfo;
 import dev.litmus.server.core.spi.FakePlayerService;
@@ -35,6 +36,11 @@ public final class FakePlayerServices {
 
         @Override
         public FakePlayerInfo spawn(FakePlayerSpawn request) throws FakePlayerException {
+            throw new FakePlayerException(ErrorCode.ERROR_CODE_CARPET_MISSING, REASON);
+        }
+
+        @Override
+        public FakePlayerBody body(String name) throws FakePlayerException {
             throw new FakePlayerException(ErrorCode.ERROR_CODE_CARPET_MISSING, REASON);
         }
 

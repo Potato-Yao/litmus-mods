@@ -3,11 +3,14 @@ package dev.litmus.server.core.net;
 import com.google.protobuf.InvalidProtocolBufferException;
 import dev.litmus.server.core.protocol.ErrorCode;
 import dev.litmus.server.core.protocol.FakePlayer;
+import dev.litmus.server.core.protocol.GetFakePlayerBodyRequest;
+import dev.litmus.server.core.protocol.GetFakePlayerBodyResponse;
 import dev.litmus.server.core.protocol.ListFakePlayersResponse;
 import dev.litmus.server.core.protocol.RemoveFakePlayerRequest;
 import dev.litmus.server.core.protocol.RemoveFakePlayerResponse;
 import dev.litmus.server.core.protocol.SpawnFakePlayerRequest;
 import dev.litmus.server.core.protocol.SpawnFakePlayerResponse;
+import dev.litmus.server.core.spi.FakePlayerBody;
 import dev.litmus.server.core.spi.FakePlayerException;
 import dev.litmus.server.core.spi.FakePlayerInfo;
 import dev.litmus.server.core.spi.FakePlayerService;
@@ -58,6 +61,7 @@ public final class CommandDispatcher implements CommandHandler {
                 case MessageType.SPAWN_FAKE_PLAYER -> spawn(payload);
                 case MessageType.REMOVE_FAKE_PLAYER -> remove(payload);
                 case MessageType.LIST_FAKE_PLAYERS -> list();
+                case MessageType.GET_FAKE_PLAYER_BODY -> body(payload);
                 default -> {
                     LOG.warn("ignoring unsupported frame type {}", MessageType.describe(type));
                     yield null;
@@ -152,6 +156,34 @@ public final class CommandDispatcher implements CommandHandler {
         return Frame.of(MessageType.LIST_FAKE_PLAYERS_RESULT, response.build().toByteArray());
     }
 
+    private Frame body(byte[] payload) {
+        GetFakePlayerBodyRequest request;
+        try {
+            request = GetFakePlayerBodyRequest.parseFrom(payload);
+        } catch (InvalidProtocolBufferException e) {
+            return bodyFailure(ErrorCode.ERROR_CODE_INVALID_REQUEST, "undecodable GetFakePlayerBodyRequest");
+        }
+
+        String name = request.getName();
+        if (!PlayerNames.isValid(name)) {
+            return bodyFailure(ErrorCode.ERROR_CODE_INVALID_NAME, PlayerNames.RULE);
+        }
+
+        try {
+            FakePlayerBody body = onServerThread(() -> fakePlayers.body(name));
+            return Frame.of(MessageType.GET_FAKE_PLAYER_BODY_RESULT, GetFakePlayerBodyResponse.newBuilder()
+                    .setOk(true)
+                    .setBody(toWire(body))
+                    .build()
+                    .toByteArray());
+        } catch (FakePlayerException e) {
+            return bodyFailure(e.code(), e.getMessage());
+        } catch (RuntimeException e) {
+            LOG.error("body query for {} failed unexpectedly", name, e);
+            return bodyFailure(ErrorCode.ERROR_CODE_INTERNAL, "server error");
+        }
+    }
+
     /**
      * Run {@code operation} on the MC server thread and wait for its result.
      */
@@ -203,6 +235,37 @@ public final class CommandDispatcher implements CommandHandler {
                 .setMessage(message == null ? "" : message)
                 .build()
                 .toByteArray());
+    }
+
+    private static Frame bodyFailure(ErrorCode code, String message) {
+        return Frame.of(MessageType.GET_FAKE_PLAYER_BODY_RESULT, GetFakePlayerBodyResponse.newBuilder()
+                .setOk(false)
+                .setError(code)
+                .setMessage(message == null ? "" : message)
+                .build()
+                .toByteArray());
+    }
+
+    /**
+     * The generated wire message shares its simple name with the core record, so it is
+     * referenced by its fully qualified name here.
+     */
+    private static dev.litmus.server.core.protocol.FakePlayerBody toWire(FakePlayerBody body) {
+        return dev.litmus.server.core.protocol.FakePlayerBody.newBuilder()
+                .setName(body.name())
+                .setUuid(body.uuid())
+                .setDimension(body.dimension())
+                .setX(body.x())
+                .setY(body.y())
+                .setZ(body.z())
+                .setYaw(body.yaw())
+                .setPitch(body.pitch())
+                .setGameMode(body.gameMode())
+                .setFlying(body.flying())
+                .setHealth(body.health())
+                .setFoodLevel(body.foodLevel())
+                .setAir(body.air())
+                .build();
     }
 
     private static FakePlayer toWire(FakePlayerInfo player) {
