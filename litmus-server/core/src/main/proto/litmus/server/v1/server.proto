@@ -20,6 +20,8 @@ option java_outer_classname = "LitmusServerProtocol";
 //   0x13 REMOVE_FAKE_PLAYER_RESULT <- RemoveFakePlayerResponse
 //   0x14 LIST_FAKE_PLAYERS       -> ListFakePlayersRequest
 //   0x15 LIST_FAKE_PLAYERS_RESULT<- ListFakePlayersResponse
+//   0x16 GET_FAKE_PLAYER_BODY     -> GetFakePlayerBodyRequest
+//   0x17 GET_FAKE_PLAYER_BODY_RESULT <- GetFakePlayerBodyResponse
 //
 // A connection must send CLIENT_HELLO as its very first frame; every other
 // first frame is a protocol violation and the server closes the connection.
@@ -102,4 +104,39 @@ message ListFakePlayersResponse {
   repeated FakePlayer players = 1;
   ErrorCode error = 2;
   string message = 3;
+}
+
+// Request the current physical state of one connected fake player.
+message GetFakePlayerBodyRequest {
+  string name = 1;
+}
+
+// Current physical state of a fake player: the SpawnFakePlayerRequest fields plus
+// live vitals.
+message FakePlayerBody {
+  string name = 1;
+  string uuid = 2;
+  // Fully qualified dimension key, e.g. "minecraft:overworld".
+  string dimension = 3;
+  double x = 4;
+  double y = 5;
+  double z = 6;
+  double yaw = 7;
+  double pitch = 8;
+  // Lowercase game mode name, e.g. "survival".
+  string game_mode = 9;
+  bool flying = 10;
+  // Current health points; the vanilla maximum is 20.
+  float health = 11;
+  // Current food level, 0-20.
+  int32 food_level = 12;
+  // Remaining breath in ticks; the vanilla maximum is 300.
+  int32 air = 13;
+}
+
+message GetFakePlayerBodyResponse {
+  bool ok = 1;
+  FakePlayerBody body = 2;
+  ErrorCode error = 3;
+  string message = 4;
 }

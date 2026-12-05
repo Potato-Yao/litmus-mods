@@ -23,6 +23,10 @@ public final class MessageType {
     public static final int LIST_FAKE_PLAYERS = 0x14;
     /** Server -> client: {@code ListFakePlayersResponse}. */
     public static final int LIST_FAKE_PLAYERS_RESULT = 0x15;
+    /** Client -> server: {@code GetFakePlayerBodyRequest}. */
+    public static final int GET_FAKE_PLAYER_BODY = 0x16;
+    /** Server -> client: {@code GetFakePlayerBodyResponse}. */
+    public static final int GET_FAKE_PLAYER_BODY_RESULT = 0x17;
 
     private MessageType() {
     }
@@ -40,6 +44,8 @@ public final class MessageType {
             case REMOVE_FAKE_PLAYER_RESULT -> "REMOVE_FAKE_PLAYER_RESULT";
             case LIST_FAKE_PLAYERS -> "LIST_FAKE_PLAYERS";
             case LIST_FAKE_PLAYERS_RESULT -> "LIST_FAKE_PLAYERS_RESULT";
+            case GET_FAKE_PLAYER_BODY -> "GET_FAKE_PLAYER_BODY";
+            case GET_FAKE_PLAYER_BODY_RESULT -> "GET_FAKE_PLAYER_BODY_RESULT";
             default -> "UNKNOWN(0x" + Integer.toHexString(type) + ")";
         };
     }
