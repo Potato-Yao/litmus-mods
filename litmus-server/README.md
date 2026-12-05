@@ -31,7 +31,7 @@ LITMUS_AUTH_TOKEN=test-token LITMUS_TCP_PORT=25599 \
   ./gradlew :litmus-server:fabric:runServer
 
 # terminal 2 - spawn a fake player using your own F3 coordinates
-LITMUS_AUTH_TOKEN=test-token python3 litmus-server/tools/litmus-ctl.py \
+LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py \
   spawn litmus_bot1 0 -60 0
 ```
 
@@ -39,13 +39,16 @@ Join `localhost:25565` from a Minecraft 1.19.4 client. The bot appears in the ta
 list and stands where you spawned it; `list` and `remove` work the same way:
 
 ```bash
-LITMUS_AUTH_TOKEN=test-token python3 litmus-server/tools/litmus-ctl.py list
-LITMUS_AUTH_TOKEN=test-token python3 litmus-server/tools/litmus-ctl.py remove litmus_bot1
+LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py list
+LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py remove litmus_bot1
 ```
 
-`litmus-ctl.py` speaks the frame protocol directly and needs only Python 3. It also
-decodes compressed replies, so it doubles as a cross-language check of the wire
-format.
+`litmus-ctl.py` speaks the frame protocol directly and has no third-party
+dependencies. Its interpreter is declared with [PEP 723](https://peps.python.org/pep-0723/)
+inline metadata and pinned by `litmus-ctl.py.lock`, so `uv run` creates and reuses the
+environment for you. It also decodes compressed replies, which makes it a
+cross-language check of the wire format. Plain `python3` still works when `uv` is not
+installed.
 
 ## Configuration
 

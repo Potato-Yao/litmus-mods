@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Minimal litmus-server v1 control client, for manual testing.
 
 It speaks the binary frame protocol and protobuf payloads directly, so it needs no
 build step and no Java classpath. The canonical schema is
 ``core/src/main/proto/litmus/server/v1/server.proto``.
 
-Examples:
-    python3 litmus-ctl.py spawn testbot_1 0 64 0
-    python3 litmus-ctl.py spawn testbot_2 10 -60 10
-    python3 litmus-ctl.py list
-    python3 litmus-ctl.py remove testbot_1
+Run it with uv so the interpreter is pinned by the inline script metadata above:
+
+    uv run litmus-server/tools/litmus-ctl.py spawn litmus_bot1 0 -60 0
+    uv run litmus-server/tools/litmus-ctl.py list
+    uv run litmus-server/tools/litmus-ctl.py remove litmus_bot1
+
+The script only uses the standard library, so plain ``python3`` also works when uv is
+not installed.
 
 Environment:
     LITMUS_AUTH_TOKEN  bearer token (default: the mod's development token)
@@ -59,8 +66,12 @@ def frame(message_type, payload):
 def connect(target):
     kind, _, address = target.partition(":")
     if kind == "tcp":
-        host, _, port = address.rpartition(":")
-        return socket.create_connection((host, int(port)), timeout=15)
+        host, _, port_text = address.rpartition(":")
+        try:
+            port = int(port_text)
+        except ValueError:
+            raise SystemExit(f"error: invalid port in LITMUS_TARGET: {port_text!r}") from None
+        return socket.create_connection((host, port), timeout=15)
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     connection.settimeout(15)
     connection.connect(address)
@@ -184,62 +195,100 @@ def describe_player(payload):
             f"xyz=({player.get(4, 0.0):.1f}, {player.get(5, 0.0):.1f}, {player.get(6, 0.0):.1f})")
 
 
+def parse_spawn_args(argv):
+    """Validate spawn arguments before any connection is made."""
+    if len(argv) < 3 or (len(argv) > 3 and len(argv) != 6):
+        print("usage: spawn <name> [x y z]")
+        return None
+    coordinates = argv[3:6] if len(argv) == 6 else ("0", "64", "0")
+    try:
+        x, y, z = (float(value) for value in coordinates)
+    except ValueError:
+        print("error: x y z must be numbers")
+        return None
+    return argv[2], x, y, z
+
+
+def authenticate(sock):
+    sock.sendall(frame(CLIENT_HELLO, field_string(1, TOKEN)))
+    hello = as_dict(read_frame(sock)[1])
+    if hello.get(1) == 1:
+        return True
+    print(f"handshake failed: error={hello.get(3)} {hello.get(4, b'').decode()}")
+    return False
+
+
+def request_spawn(sock, name, x, y, z):
+    payload = (field_string(1, name)
+               + field_double(2, x) + field_double(3, y) + field_double(4, z)
+               + field_double(5, 90.0) + field_double(6, 0.0))
+    sock.sendall(frame(SPAWN, payload))
+    response = as_dict(read_frame(sock)[1])
+    if response.get(1) == 1:
+        print(f"spawned {describe_player(response[2])}")
+        return 0
+    print(f"spawn failed: error={response.get(3)} {response.get(4, b'').decode()}")
+    return 1
+
+
+def request_remove(sock, name):
+    sock.sendall(frame(REMOVE, field_string(1, name)))
+    response = as_dict(read_frame(sock)[1])
+    if response.get(1) == 1:
+        print(f"removed {name}")
+        return 0
+    print(f"remove failed: error={response.get(2)} {response.get(3, b'').decode()}")
+    return 1
+
+
+def request_list(sock):
+    sock.sendall(frame(LIST, b""))
+    payload = read_frame(sock)[1]
+    players = [value for number, _wire, value in parse_fields(payload) if number == 1]
+    if not players:
+        print("no fake players connected")
+        return 0
+    for player in players:
+        print(describe_player(player))
+    return 0
+
+
+def parse_command(command, argv):
+    """Return an action taking the connected socket, or None after printing usage."""
+    if command == "spawn":
+        parsed = parse_spawn_args(argv)
+        if parsed is None:
+            return None
+        name, x, y, z = parsed
+        return lambda sock: request_spawn(sock, name, x, y, z)
+    if command == "remove":
+        if len(argv) < 3:
+            print("usage: remove <name>")
+            return None
+        name = argv[2]
+        return lambda sock: request_remove(sock, name)
+    if command == "list":
+        return request_list
+    print(f"unknown command: {command}")
+    return None
+
+
 def run(argv):
     if len(argv) < 2:
         print(__doc__)
         return 2
-    command = argv[1]
-
+    action = parse_command(argv[1], argv)
+    if action is None:
+        return 2
     with connect(TARGET) as sock:
-        sock.sendall(frame(CLIENT_HELLO, field_string(1, TOKEN)))
-        hello = as_dict(read_frame(sock)[1])
-        if hello.get(1) != 1:
-            print(f"handshake failed: error={hello.get(3)} {hello.get(4, b'').decode()}")
+        if not authenticate(sock):
             return 1
-
-        if command == "spawn":
-            if len(argv) < 3:
-                print("usage: spawn <name> [x y z]")
-                return 2
-            name = argv[2]
-            x, y, z = (float(value) for value in (argv[3:6] if len(argv) >= 6 else (0, 64, 0)))
-            request = (field_string(1, name)
-                       + field_double(2, x) + field_double(3, y) + field_double(4, z)
-                       + field_double(5, 90.0) + field_double(6, 0.0))
-            sock.sendall(frame(SPAWN, request))
-            response = as_dict(read_frame(sock)[1])
-            if response.get(1) == 1:
-                print(f"spawned {describe_player(response[2])}")
-                return 0
-            print(f"spawn failed: error={response.get(3)} {response.get(4, b'').decode()}")
-            return 1
-
-        if command == "remove":
-            if len(argv) < 3:
-                print("usage: remove <name>")
-                return 2
-            sock.sendall(frame(REMOVE, field_string(1, argv[2])))
-            response = as_dict(read_frame(sock)[1])
-            if response.get(1) == 1:
-                print(f"removed {argv[2]}")
-                return 0
-            print(f"remove failed: error={response.get(2)} {response.get(3, b'').decode()}")
-            return 1
-
-        if command == "list":
-            sock.sendall(frame(LIST, b""))
-            payload = read_frame(sock)[1]
-            players = [value for number, _wire, value in parse_fields(payload) if number == 1]
-            if not players:
-                print("no fake players connected")
-                return 0
-            for player in players:
-                print(describe_player(player))
-            return 0
-
-    print(f"unknown command: {command}")
-    return 2
+        return action(sock)
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv))
+    try:
+        sys.exit(run(sys.argv))
+    except (OSError, EOFError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        sys.exit(1)
