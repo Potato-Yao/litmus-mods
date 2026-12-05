@@ -22,6 +22,10 @@ option java_outer_classname = "LitmusServerProtocol";
 //   0x15 LIST_FAKE_PLAYERS_RESULT<- ListFakePlayersResponse
 //   0x16 GET_FAKE_PLAYER_BODY     -> GetFakePlayerBodyRequest
 //   0x17 GET_FAKE_PLAYER_BODY_RESULT <- GetFakePlayerBodyResponse
+//   0x18 GET_FAKE_PLAYER_INVENTORY   -> GetFakePlayerInventoryRequest
+//   0x19 GET_FAKE_PLAYER_INVENTORY_RESULT <- GetFakePlayerInventoryResponse
+//   0x1A GET_FAKE_PLAYER_EQUIPMENT   -> GetFakePlayerEquipmentRequest
+//   0x1B GET_FAKE_PLAYER_EQUIPMENT_RESULT <- GetFakePlayerEquipmentResponse
 //
 // A connection must send CLIENT_HELLO as its very first frame; every other
 // first frame is a protocol violation and the server closes the connection.
@@ -137,6 +141,69 @@ message FakePlayerBody {
 message GetFakePlayerBodyResponse {
   bool ok = 1;
   FakePlayerBody body = 2;
+  ErrorCode error = 3;
+  string message = 4;
+}
+
+// One inventory item, reduced to what external engines need.
+message ItemStack {
+  // Fully qualified item id, e.g. "minecraft:diamond_sword". Empty means an empty
+  // slot; fixed-layout slots keep this placeholder so positions never shift.
+  string item_id = 1;
+  int32 count = 2;
+  // Damage already taken; 0 for a fresh or undamageable item.
+  int32 damage = 3;
+  // Damage the item can take before breaking; 0 means it is not damageable.
+  int32 max_damage = 4;
+}
+
+// A non-empty item together with the inventory slot it occupies.
+message InventorySlot {
+  // 0-8 are the hotbar, 9-35 the main inventory.
+  int32 slot = 1;
+  ItemStack item = 2;
+}
+
+// Inventory layout: off hand, then the hotbar, then the compacted remainder.
+//
+// off_hand and hotbar are a fixed prefix: an empty slot is still encoded as an
+// empty ItemStack, so a reader that only cares about the first row can stop
+// early and positions never shift between snapshots. Only `others` is compacted.
+message FakePlayerInventory {
+  // The left hand. Always present, possibly empty.
+  ItemStack off_hand = 1;
+  // Exactly 9 entries in slot order, empty slots preserved.
+  repeated ItemStack hotbar = 2;
+  // Non-empty items of slots 9-35 only.
+  repeated InventorySlot others = 3;
+}
+
+message GetFakePlayerInventoryRequest {
+  string name = 1;
+}
+
+message GetFakePlayerInventoryResponse {
+  bool ok = 1;
+  FakePlayerInventory inventory = 2;
+  ErrorCode error = 3;
+  string message = 4;
+}
+
+// Armour currently worn. Every slot is always present, possibly empty.
+message FakePlayerEquipment {
+  ItemStack head = 1;
+  ItemStack chest = 2;
+  ItemStack legs = 3;
+  ItemStack feet = 4;
+}
+
+message GetFakePlayerEquipmentRequest {
+  string name = 1;
+}
+
+message GetFakePlayerEquipmentResponse {
+  bool ok = 1;
+  FakePlayerEquipment equipment = 2;
   ErrorCode error = 3;
   string message = 4;
 }
