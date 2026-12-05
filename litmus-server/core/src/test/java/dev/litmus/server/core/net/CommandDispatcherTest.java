@@ -3,13 +3,21 @@ package dev.litmus.server.core.net;
 import dev.litmus.server.core.protocol.ErrorCode;
 import dev.litmus.server.core.protocol.GetFakePlayerBodyRequest;
 import dev.litmus.server.core.protocol.GetFakePlayerBodyResponse;
+import dev.litmus.server.core.protocol.GetFakePlayerEquipmentRequest;
+import dev.litmus.server.core.protocol.GetFakePlayerEquipmentResponse;
+import dev.litmus.server.core.protocol.GetFakePlayerInventoryRequest;
+import dev.litmus.server.core.protocol.GetFakePlayerInventoryResponse;
 import dev.litmus.server.core.protocol.ListFakePlayersResponse;
 import dev.litmus.server.core.protocol.RemoveFakePlayerResponse;
 import dev.litmus.server.core.protocol.SpawnFakePlayerRequest;
 import dev.litmus.server.core.protocol.SpawnFakePlayerResponse;
 import dev.litmus.server.core.spi.FakePlayerBody;
+import dev.litmus.server.core.spi.FakePlayerEquipment;
 import dev.litmus.server.core.spi.FakePlayerException;
 import dev.litmus.server.core.spi.FakePlayerInfo;
+import dev.litmus.server.core.spi.FakePlayerInventory;
+import dev.litmus.server.core.spi.FakePlayerInventorySlot;
+import dev.litmus.server.core.spi.FakePlayerItem;
 import dev.litmus.server.core.spi.FakePlayerService;
 import dev.litmus.server.core.spi.FakePlayerSpawn;
 import dev.litmus.server.core.spi.ServerAdapter;
@@ -18,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -200,12 +209,68 @@ class CommandDispatcherTest {
     }
 
     @Test
+    void keepsEmptyHotbarSlotsInTheInventoryLayout() throws Exception {
+        dispatcher.handle(MessageType.SPAWN_FAKE_PLAYER, spawnRequest("bot01"));
+
+        Frame reply = dispatcher.handle(MessageType.GET_FAKE_PLAYER_INVENTORY, inventoryRequest("bot01"));
+
+        GetFakePlayerInventoryResponse response = GetFakePlayerInventoryResponse.parseFrom(reply.payload());
+        assertTrue(response.getOk());
+        var inventory = response.getInventory();
+        assertEquals(9, inventory.getHotbarCount(), "hotbar slots must never be compacted");
+        assertEquals("minecraft:stone", inventory.getHotbar(0).getItemId());
+        assertEquals(64, inventory.getHotbar(0).getCount());
+        assertEquals("", inventory.getHotbar(1).getItemId(), "an empty slot keeps its place");
+        assertEquals("minecraft:diamond_sword", inventory.getHotbar(3).getItemId());
+        assertEquals(50, inventory.getHotbar(3).getDamage());
+        assertEquals(1561, inventory.getHotbar(3).getMaxDamage());
+        assertTrue(inventory.hasOffHand(), "the off hand is always present");
+        assertEquals("", inventory.getOffHand().getItemId());
+        assertEquals(1, inventory.getOthersCount());
+        assertEquals(9, inventory.getOthers(0).getSlot());
+        assertEquals("minecraft:dirt", inventory.getOthers(0).getItem().getItemId());
+        assertEquals("fake-server-thread", service.lastInventoryThread);
+    }
+
+    @Test
+    void reportsEquipmentSlotsIncludingEmptyOnes() throws Exception {
+        dispatcher.handle(MessageType.SPAWN_FAKE_PLAYER, spawnRequest("bot01"));
+
+        Frame reply = dispatcher.handle(MessageType.GET_FAKE_PLAYER_EQUIPMENT, equipmentRequest("bot01"));
+
+        GetFakePlayerEquipmentResponse response = GetFakePlayerEquipmentResponse.parseFrom(reply.payload());
+        assertTrue(response.getOk());
+        var equipment = response.getEquipment();
+        assertEquals("minecraft:iron_helmet", equipment.getHead().getItemId());
+        assertEquals(165, equipment.getHead().getMaxDamage());
+        assertTrue(equipment.hasChest(), "empty armour slots are still present");
+        assertEquals("", equipment.getChest().getItemId());
+    }
+
+    @Test
+    void reportsMissingInventory() throws Exception {
+        Frame reply = dispatcher.handle(MessageType.GET_FAKE_PLAYER_INVENTORY, inventoryRequest("ghost"));
+
+        GetFakePlayerInventoryResponse response = GetFakePlayerInventoryResponse.parseFrom(reply.payload());
+        assertFalse(response.getOk());
+        assertEquals(ErrorCode.ERROR_CODE_PLAYER_NOT_FOUND, response.getError());
+    }
+
+    @Test
     void ignoresUnknownFrameTypes() {
         assertNull(dispatcher.handle(0x7F, new byte[0]));
     }
 
     private static byte[] bodyRequest(String name) {
         return GetFakePlayerBodyRequest.newBuilder().setName(name).build().toByteArray();
+    }
+
+    private static byte[] inventoryRequest(String name) {
+        return GetFakePlayerInventoryRequest.newBuilder().setName(name).build().toByteArray();
+    }
+
+    private static byte[] equipmentRequest(String name) {
+        return GetFakePlayerEquipmentRequest.newBuilder().setName(name).build().toByteArray();
     }
 
     private static byte[] spawnRequest(String name) {
@@ -238,6 +303,7 @@ class CommandDispatcherTest {
         private volatile ErrorCode failWith;
         private volatile String lastSpawnThread;
         private volatile String lastBodyThread;
+        private volatile String lastInventoryThread;
 
         @Override
         public FakePlayerInfo spawn(FakePlayerSpawn request) throws FakePlayerException {
@@ -267,6 +333,36 @@ class CommandDispatcherTest {
             return new FakePlayerBody(info.name(), info.uuid(), info.dimension(),
                     info.x(), info.y(), info.z(), 90.0, 0.0,
                     "survival", false, 20.0f, 20, 300);
+        }
+
+        @Override
+        public FakePlayerInventory inventory(String name) throws FakePlayerException {
+            lastInventoryThread = Thread.currentThread().getName();
+            if (!players.containsKey(name)) {
+                throw new FakePlayerException(ErrorCode.ERROR_CODE_PLAYER_NOT_FOUND, "no such fake player");
+            }
+            List<FakePlayerItem> hotbar = new ArrayList<>(FakePlayerInventory.HOTBAR_SIZE);
+            for (int slot = 0; slot < FakePlayerInventory.HOTBAR_SIZE; slot++) {
+                hotbar.add(FakePlayerItem.EMPTY);
+            }
+            hotbar.set(0, new FakePlayerItem("minecraft:stone", 64, 0, 0));
+            hotbar.set(3, new FakePlayerItem("minecraft:diamond_sword", 1, 50, 1561));
+            return new FakePlayerInventory(
+                    FakePlayerItem.EMPTY,
+                    hotbar,
+                    List.of(new FakePlayerInventorySlot(9, new FakePlayerItem("minecraft:dirt", 3, 0, 0))));
+        }
+
+        @Override
+        public FakePlayerEquipment equipment(String name) throws FakePlayerException {
+            if (!players.containsKey(name)) {
+                throw new FakePlayerException(ErrorCode.ERROR_CODE_PLAYER_NOT_FOUND, "no such fake player");
+            }
+            return new FakePlayerEquipment(
+                    new FakePlayerItem("minecraft:iron_helmet", 1, 0, 165),
+                    FakePlayerItem.EMPTY,
+                    FakePlayerItem.EMPTY,
+                    FakePlayerItem.EMPTY);
         }
 
         @Override

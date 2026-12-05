@@ -28,6 +28,25 @@ public interface FakePlayerService {
     FakePlayerBody body(String name) throws FakePlayerException;
 
     /**
+     * Read the inventory of one connected fake player.
+     *
+     * <p>The off hand and hotbar are fixed lists, empty slots included, and the main
+     * inventory is compacted; see {@link FakePlayerInventory}.</p>
+     *
+     * @throws FakePlayerException with {@code ERROR_CODE_PLAYER_NOT_FOUND} when no fake
+     *                             player with that name is connected.
+     */
+    FakePlayerInventory inventory(String name) throws FakePlayerException;
+
+    /**
+     * Read the armour currently worn by one connected fake player.
+     *
+     * @throws FakePlayerException with {@code ERROR_CODE_PLAYER_NOT_FOUND} when no fake
+     *                             player with that name is connected.
+     */
+    FakePlayerEquipment equipment(String name) throws FakePlayerException;
+
+    /**
      * Remove a fake player previously spawned through this service.
      *
      * @throws FakePlayerException with {@code ERROR_CODE_PLAYER_NOT_FOUND} when no such

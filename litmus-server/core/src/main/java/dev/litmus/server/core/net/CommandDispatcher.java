@@ -5,14 +5,24 @@ import dev.litmus.server.core.protocol.ErrorCode;
 import dev.litmus.server.core.protocol.FakePlayer;
 import dev.litmus.server.core.protocol.GetFakePlayerBodyRequest;
 import dev.litmus.server.core.protocol.GetFakePlayerBodyResponse;
+import dev.litmus.server.core.protocol.GetFakePlayerEquipmentRequest;
+import dev.litmus.server.core.protocol.GetFakePlayerEquipmentResponse;
+import dev.litmus.server.core.protocol.GetFakePlayerInventoryRequest;
+import dev.litmus.server.core.protocol.GetFakePlayerInventoryResponse;
+import dev.litmus.server.core.protocol.InventorySlot;
+import dev.litmus.server.core.protocol.ItemStack;
 import dev.litmus.server.core.protocol.ListFakePlayersResponse;
 import dev.litmus.server.core.protocol.RemoveFakePlayerRequest;
 import dev.litmus.server.core.protocol.RemoveFakePlayerResponse;
 import dev.litmus.server.core.protocol.SpawnFakePlayerRequest;
 import dev.litmus.server.core.protocol.SpawnFakePlayerResponse;
 import dev.litmus.server.core.spi.FakePlayerBody;
+import dev.litmus.server.core.spi.FakePlayerEquipment;
 import dev.litmus.server.core.spi.FakePlayerException;
 import dev.litmus.server.core.spi.FakePlayerInfo;
+import dev.litmus.server.core.spi.FakePlayerInventory;
+import dev.litmus.server.core.spi.FakePlayerInventorySlot;
+import dev.litmus.server.core.spi.FakePlayerItem;
 import dev.litmus.server.core.spi.FakePlayerService;
 import dev.litmus.server.core.spi.FakePlayerSpawn;
 import dev.litmus.server.core.spi.PlayerNames;
@@ -62,6 +72,8 @@ public final class CommandDispatcher implements CommandHandler {
                 case MessageType.REMOVE_FAKE_PLAYER -> remove(payload);
                 case MessageType.LIST_FAKE_PLAYERS -> list();
                 case MessageType.GET_FAKE_PLAYER_BODY -> body(payload);
+                case MessageType.GET_FAKE_PLAYER_INVENTORY -> inventory(payload);
+                case MessageType.GET_FAKE_PLAYER_EQUIPMENT -> equipment(payload);
                 default -> {
                     LOG.warn("ignoring unsupported frame type {}", MessageType.describe(type));
                     yield null;
@@ -184,6 +196,62 @@ public final class CommandDispatcher implements CommandHandler {
         }
     }
 
+    private Frame inventory(byte[] payload) {
+        GetFakePlayerInventoryRequest request;
+        try {
+            request = GetFakePlayerInventoryRequest.parseFrom(payload);
+        } catch (InvalidProtocolBufferException e) {
+            return inventoryFailure(ErrorCode.ERROR_CODE_INVALID_REQUEST, "undecodable GetFakePlayerInventoryRequest");
+        }
+
+        String name = request.getName();
+        if (!PlayerNames.isValid(name)) {
+            return inventoryFailure(ErrorCode.ERROR_CODE_INVALID_NAME, PlayerNames.RULE);
+        }
+
+        try {
+            FakePlayerInventory inventory = onServerThread(() -> fakePlayers.inventory(name));
+            return Frame.of(MessageType.GET_FAKE_PLAYER_INVENTORY_RESULT, GetFakePlayerInventoryResponse.newBuilder()
+                    .setOk(true)
+                    .setInventory(toWire(inventory))
+                    .build()
+                    .toByteArray());
+        } catch (FakePlayerException e) {
+            return inventoryFailure(e.code(), e.getMessage());
+        } catch (RuntimeException e) {
+            LOG.error("inventory query for {} failed unexpectedly", name, e);
+            return inventoryFailure(ErrorCode.ERROR_CODE_INTERNAL, "server error");
+        }
+    }
+
+    private Frame equipment(byte[] payload) {
+        GetFakePlayerEquipmentRequest request;
+        try {
+            request = GetFakePlayerEquipmentRequest.parseFrom(payload);
+        } catch (InvalidProtocolBufferException e) {
+            return equipmentFailure(ErrorCode.ERROR_CODE_INVALID_REQUEST, "undecodable GetFakePlayerEquipmentRequest");
+        }
+
+        String name = request.getName();
+        if (!PlayerNames.isValid(name)) {
+            return equipmentFailure(ErrorCode.ERROR_CODE_INVALID_NAME, PlayerNames.RULE);
+        }
+
+        try {
+            FakePlayerEquipment equipment = onServerThread(() -> fakePlayers.equipment(name));
+            return Frame.of(MessageType.GET_FAKE_PLAYER_EQUIPMENT_RESULT, GetFakePlayerEquipmentResponse.newBuilder()
+                    .setOk(true)
+                    .setEquipment(toWire(equipment))
+                    .build()
+                    .toByteArray());
+        } catch (FakePlayerException e) {
+            return equipmentFailure(e.code(), e.getMessage());
+        } catch (RuntimeException e) {
+            LOG.error("equipment query for {} failed unexpectedly", name, e);
+            return equipmentFailure(ErrorCode.ERROR_CODE_INTERNAL, "server error");
+        }
+    }
+
     /**
      * Run {@code operation} on the MC server thread and wait for its result.
      */
@@ -265,6 +333,66 @@ public final class CommandDispatcher implements CommandHandler {
                 .setHealth(body.health())
                 .setFoodLevel(body.foodLevel())
                 .setAir(body.air())
+                .build();
+    }
+
+    private static Frame inventoryFailure(ErrorCode code, String message) {
+        return Frame.of(MessageType.GET_FAKE_PLAYER_INVENTORY_RESULT, GetFakePlayerInventoryResponse.newBuilder()
+                .setOk(false)
+                .setError(code)
+                .setMessage(message == null ? "" : message)
+                .build()
+                .toByteArray());
+    }
+
+    private static Frame equipmentFailure(ErrorCode code, String message) {
+        return Frame.of(MessageType.GET_FAKE_PLAYER_EQUIPMENT_RESULT, GetFakePlayerEquipmentResponse.newBuilder()
+                .setOk(false)
+                .setError(code)
+                .setMessage(message == null ? "" : message)
+                .build()
+                .toByteArray());
+    }
+
+    /**
+     * The generated wire messages share their simple names with the core records, so
+     * they are referenced by fully qualified names here.
+     */
+    private static dev.litmus.server.core.protocol.FakePlayerInventory toWire(FakePlayerInventory inventory) {
+        dev.litmus.server.core.protocol.FakePlayerInventory.Builder builder =
+                dev.litmus.server.core.protocol.FakePlayerInventory.newBuilder()
+                        .setOffHand(toWire(inventory.offHand()));
+        for (FakePlayerItem item : inventory.hotbar()) {
+            builder.addHotbar(toWire(item));
+        }
+        for (FakePlayerInventorySlot slot : inventory.others()) {
+            builder.addOthers(toWire(slot));
+        }
+        return builder.build();
+    }
+
+    private static InventorySlot toWire(FakePlayerInventorySlot slot) {
+        return InventorySlot.newBuilder()
+                .setSlot(slot.slot())
+                .setItem(toWire(slot.item()))
+                .build();
+    }
+
+    private static dev.litmus.server.core.protocol.FakePlayerEquipment toWire(FakePlayerEquipment equipment) {
+        return dev.litmus.server.core.protocol.FakePlayerEquipment.newBuilder()
+                .setHead(toWire(equipment.head()))
+                .setChest(toWire(equipment.chest()))
+                .setLegs(toWire(equipment.legs()))
+                .setFeet(toWire(equipment.feet()))
+                .build();
+    }
+
+    private static ItemStack toWire(FakePlayerItem item) {
+        return ItemStack.newBuilder()
+                .setItemId(item.itemId())
+                .setCount(item.count())
+                .setDamage(item.damage())
+                .setMaxDamage(item.maxDamage())
                 .build();
     }
 

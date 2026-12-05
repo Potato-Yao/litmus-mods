@@ -8,6 +8,8 @@ import dev.litmus.server.core.protocol.ClientHello;
 import dev.litmus.server.core.protocol.ErrorCode;
 import dev.litmus.server.core.protocol.GetFakePlayerBodyRequest;
 import dev.litmus.server.core.protocol.GetFakePlayerBodyResponse;
+import dev.litmus.server.core.protocol.GetFakePlayerInventoryRequest;
+import dev.litmus.server.core.protocol.GetFakePlayerInventoryResponse;
 import dev.litmus.server.core.protocol.ListFakePlayersResponse;
 import dev.litmus.server.core.protocol.RemoveFakePlayerRequest;
 import dev.litmus.server.core.protocol.RemoveFakePlayerResponse;
@@ -15,8 +17,11 @@ import dev.litmus.server.core.protocol.ServerHello;
 import dev.litmus.server.core.protocol.SpawnFakePlayerRequest;
 import dev.litmus.server.core.protocol.SpawnFakePlayerResponse;
 import dev.litmus.server.core.spi.FakePlayerBody;
+import dev.litmus.server.core.spi.FakePlayerEquipment;
 import dev.litmus.server.core.spi.FakePlayerException;
 import dev.litmus.server.core.spi.FakePlayerInfo;
+import dev.litmus.server.core.spi.FakePlayerInventory;
+import dev.litmus.server.core.spi.FakePlayerItem;
 import dev.litmus.server.core.spi.FakePlayerService;
 import dev.litmus.server.core.spi.FakePlayerSpawn;
 import dev.litmus.server.core.spi.ServerAdapter;
@@ -33,6 +38,7 @@ import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -85,6 +91,12 @@ class LitmusCoreTest {
                 assertEquals("bot01", body.getBody().getName());
                 assertEquals(20, body.getBody().getFoodLevel());
                 assertEquals(300, body.getBody().getAir());
+
+                GetFakePlayerInventoryResponse inventory = GetFakePlayerInventoryResponse.parseFrom(
+                        talk.request(MessageType.GET_FAKE_PLAYER_INVENTORY, inventoryRequest("bot01")).payload());
+                assertTrue(inventory.getOk());
+                assertEquals(9, inventory.getInventory().getHotbarCount());
+                assertTrue(inventory.getInventory().hasOffHand());
 
                 RemoveFakePlayerResponse removed = RemoveFakePlayerResponse.parseFrom(
                         talk.request(MessageType.REMOVE_FAKE_PLAYER, removeRequest("bot01")).payload());
@@ -205,6 +217,10 @@ class LitmusCoreTest {
                 .toByteArray();
     }
 
+    private static byte[] inventoryRequest(String name) {
+        return GetFakePlayerInventoryRequest.newBuilder().setName(name).build().toByteArray();
+    }
+
     private static byte[] bodyRequest(String name) {
         return GetFakePlayerBodyRequest.newBuilder().setName(name).build().toByteArray();
     }
@@ -289,6 +305,29 @@ class LitmusCoreTest {
             return new FakePlayerBody(info.name(), info.uuid(), info.dimension(),
                     info.x(), info.y(), info.z(), 90.0, 0.0,
                     "survival", false, 20.0f, 20, 300);
+        }
+
+        @Override
+        public FakePlayerInventory inventory(String name) throws FakePlayerException {
+            require(name);
+            List<FakePlayerItem> hotbar = new ArrayList<>(FakePlayerInventory.HOTBAR_SIZE);
+            for (int slot = 0; slot < FakePlayerInventory.HOTBAR_SIZE; slot++) {
+                hotbar.add(FakePlayerItem.EMPTY);
+            }
+            return new FakePlayerInventory(FakePlayerItem.EMPTY, hotbar, List.of());
+        }
+
+        @Override
+        public FakePlayerEquipment equipment(String name) throws FakePlayerException {
+            require(name);
+            return new FakePlayerEquipment(FakePlayerItem.EMPTY, FakePlayerItem.EMPTY,
+                    FakePlayerItem.EMPTY, FakePlayerItem.EMPTY);
+        }
+
+        private void require(String name) throws FakePlayerException {
+            if (!players.containsKey(name)) {
+                throw new FakePlayerException(ErrorCode.ERROR_CODE_PLAYER_NOT_FOUND, "no such fake player");
+            }
         }
 
         @Override
