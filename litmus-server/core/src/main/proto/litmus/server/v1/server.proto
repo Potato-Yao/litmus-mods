@@ -100,4 +100,6 @@ message ListFakePlayersRequest {}
 
 message ListFakePlayersResponse {
   repeated FakePlayer players = 1;
+  ErrorCode error = 2;
+  string message = 3;
 }
