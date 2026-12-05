@@ -51,6 +51,12 @@ public final class SessionManager implements Consumer<Connection>, AutoCloseable
         ClientSession session = new ClientSession(
                 connection, authPolicy, handler, codec, handshakeTimeout, deadlines, this::forget);
         sessions.add(session);
+        if (closed) {
+            // Shutdown started between the first check and registration.
+            forget(session);
+            session.close();
+            return;
+        }
         try {
             workers.execute(session);
         } catch (RejectedExecutionException e) {

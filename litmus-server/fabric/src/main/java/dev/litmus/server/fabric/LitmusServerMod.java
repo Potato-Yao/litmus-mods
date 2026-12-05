@@ -52,7 +52,7 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
     private void start(MinecraftServer server) {
         LitmusServerConfig config;
         try {
-            config = resolveConfig(server);
+            config = resolveConfig();
         } catch (RuntimeException e) {
             LOGGER.error("litmus-server configuration is invalid, IPC is disabled", e);
             return;
@@ -88,7 +88,7 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
         return token.trim();
     }
 
-    private static LitmusServerConfig resolveConfig(MinecraftServer server) {
+    private static LitmusServerConfig resolveConfig() {
         LitmusServerConfig config = LitmusServerConfig.unixSocket(resolveSocketPath());
         String port = System.getenv(TCP_PORT_ENV);
         if (port == null || port.isBlank()) {

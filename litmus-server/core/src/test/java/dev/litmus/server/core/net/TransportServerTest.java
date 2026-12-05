@@ -120,6 +120,17 @@ class TransportServerTest {
         }
     }
 
+    @Test
+    void closeDoesNotRemoveASocketItNeverBound(@TempDir Path directory) throws Exception {
+        Path socketPath = directory.resolve("litmus.sock");
+        Files.writeString(socketPath, "owned by another process");
+
+        UdsTransportServer server = new UdsTransportServer(socketPath, connection -> connection.close());
+        server.close();
+
+        assertTrue(Files.exists(socketPath), "a transport that never bound must not delete the path");
+    }
+
     private static Consumer<Connection> echoHandler(AtomicReference<String> received, CountDownLatch done) {
         return connection -> {
             try {

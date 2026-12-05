@@ -4,7 +4,8 @@ package dev.litmus.server.core.net;
  * One litmus IPC frame: a 9-byte header plus an opaque payload.
  *
  * <p>The payload is always stored decompressed; compression is a transport concern
- * handled by {@link FrameCodec}. Instances are immutable.</p>
+ * handled by {@link FrameCodec}. The array is copied on construction, and callers must
+ * not mutate the array returned by {@link #payload()}.</p>
  *
  * @param type    message type discriminator, see {@link MessageType}
  * @param flags   header flags, see {@link FrameCodec#FLAG_LZ4}
@@ -23,11 +24,6 @@ public record Frame(int type, int flags, byte[] payload) {
 
     public static Frame of(int type, byte[] payload) {
         return new Frame(type, 0, payload);
-    }
-
-    @Override
-    public byte[] payload() {
-        return payload;
     }
 
     @Override

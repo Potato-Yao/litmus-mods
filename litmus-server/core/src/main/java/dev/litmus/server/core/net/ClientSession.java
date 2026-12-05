@@ -92,6 +92,8 @@ public final class ClientSession implements Runnable {
             } else {
                 LOG.warn("connection {} failed: {}", peer, e.toString());
             }
+        } catch (RuntimeException e) {
+            LOG.error("session {} failed unexpectedly", peer, e);
         } finally {
             onClose.accept(this);
         }

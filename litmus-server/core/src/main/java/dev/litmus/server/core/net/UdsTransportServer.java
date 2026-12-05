@@ -103,6 +103,7 @@ public final class UdsTransportServer implements TransportServer {
     public void close() {
         ServerSocketChannel bound = channel;
         channel = null;
+        boolean owned = bound != null;
         if (bound != null) {
             try {
                 bound.close();
@@ -120,6 +121,10 @@ public final class UdsTransportServer implements TransportServer {
             }
         }
         workers.shutdownNow();
+        if (!owned) {
+            // Never bound, so the socket file (if any) belongs to another process.
+            return;
+        }
         try {
             Files.deleteIfExists(socketPath);
         } catch (IOException e) {
