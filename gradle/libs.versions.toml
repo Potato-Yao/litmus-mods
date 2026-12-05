@@ -7,6 +7,8 @@ lz4 = "1.8.0"
 junit = "5.11.3"
 # Matches the slf4j-api shipped with the MC 1.19.2 / Fabric runtime
 slf4j = "1.8.0-beta4"
+# Carpet fake player API: compile/dev runtime only, never bundled into the mod jar
+carpet = "1.4.84"
 
 # Minecraft 1.19.x target (update here when targeting newer MC versions)
 minecraft = "1.19.2"
@@ -23,6 +25,7 @@ junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "jun
 minecraft = { module = "com.mojang:minecraft", version.ref = "minecraft" }
 fabric-loader = { module = "net.fabricmc:fabric-loader", version.ref = "fabric-loader" }
 fabric-api = { module = "net.fabricmc.fabric-api:fabric-api", version.ref = "fabric-api" }
+carpet = { module = "maven.modrinth:carpet", version.ref = "carpet" }
 
 [plugins]
 fabric-loom = { id = "fabric-loom", version.ref = "fabric-loom" }

@@ -23,6 +23,11 @@ dependencies {
     include(project(":litmus-server:core"))
     include(libs.protobuf.java)
     include(libs.lz4.java)
+
+    // Optional at runtime: the mod must load and stay usable without Carpet installed.
+    modCompileOnly(libs.carpet)
+    // Development runtime only, so `runServer` can actually spawn fake players.
+    modRuntimeOnly(libs.carpet)
 }
 
 loom {
