@@ -1,0 +1,103 @@
+syntax = "proto3";
+
+package litmus.server.v1;
+
+option java_package = "dev.litmus.server.core.protocol";
+option java_multiple_files = true;
+option java_outer_classname = "LitmusServerProtocol";
+
+// Wire contract for litmus-server v1.
+//
+// Every message is carried as the payload of a single litmus frame (see
+// dev.litmus.server.core.net.FrameCodec). The frame type byte selects which
+// message is encoded on the wire:
+//
+//   0x01 CLIENT_HELLO            -> ClientHello
+//   0x02 SERVER_HELLO            <- ServerHello
+//   0x10 SPAWN_FAKE_PLAYER       -> SpawnFakePlayerRequest
+//   0x11 SPAWN_FAKE_PLAYER_RESULT<- SpawnFakePlayerResponse
+//   0x12 REMOVE_FAKE_PLAYER      -> RemoveFakePlayerRequest
+//   0x13 REMOVE_FAKE_PLAYER_RESULT <- RemoveFakePlayerResponse
+//   0x14 LIST_FAKE_PLAYERS       -> ListFakePlayersRequest
+//   0x15 LIST_FAKE_PLAYERS_RESULT<- ListFakePlayersResponse
+//
+// A connection must send CLIENT_HELLO as its very first frame; every other
+// first frame is a protocol violation and the server closes the connection.
+
+// First frame sent by a client. Must precede any command.
+message ClientHello {
+  string auth_token = 1;
+}
+
+// Answer to ClientHello. When ok is false the server closes the connection
+// immediately after sending this frame.
+message ServerHello {
+  bool ok = 1;
+  uint32 protocol_version = 2;
+  ErrorCode error = 3;
+  string message = 4;
+}
+
+// Machine-readable failure reasons shared by every response.
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_UNAUTHORIZED = 1;
+  ERROR_CODE_INVALID_REQUEST = 2;
+  ERROR_CODE_INVALID_NAME = 3;
+  ERROR_CODE_NAME_TAKEN = 4;
+  ERROR_CODE_PLAYER_NOT_FOUND = 5;
+  ERROR_CODE_UNKNOWN_DIMENSION = 6;
+  ERROR_CODE_INVALID_GAME_MODE = 7;
+  ERROR_CODE_CARPET_MISSING = 8;
+  ERROR_CODE_TIMEOUT = 9;
+  ERROR_CODE_SERVER_NOT_READY = 10;
+  ERROR_CODE_INTERNAL = 11;
+}
+
+// Snapshot of one fake player currently present on the server.
+message FakePlayer {
+  string name = 1;
+  string uuid = 2;
+  // Fully qualified dimension key, e.g. "minecraft:overworld".
+  string dimension = 3;
+  double x = 4;
+  double y = 5;
+  double z = 6;
+}
+
+message SpawnFakePlayerRequest {
+  string name = 1;
+  double x = 2;
+  double y = 3;
+  double z = 4;
+  double yaw = 5;
+  double pitch = 6;
+  // Fully qualified dimension key; empty selects "minecraft:overworld".
+  string dimension = 7;
+  // One of survival / creative / adventure / spectator; empty selects survival.
+  string game_mode = 8;
+  bool flying = 9;
+}
+
+message SpawnFakePlayerResponse {
+  bool ok = 1;
+  FakePlayer player = 2;
+  ErrorCode error = 3;
+  string message = 4;
+}
+
+message RemoveFakePlayerRequest {
+  string name = 1;
+}
+
+message RemoveFakePlayerResponse {
+  bool ok = 1;
+  ErrorCode error = 2;
+  string message = 3;
+}
+
+message ListFakePlayersRequest {}
+
+message ListFakePlayersResponse {
+  repeated FakePlayer players = 1;
+}
