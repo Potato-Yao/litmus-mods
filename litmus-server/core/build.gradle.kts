@@ -10,9 +10,12 @@ repositories {
 dependencies {
     api(libs.protobuf.java)
     implementation(libs.lz4.java)
+    // Shipped by the Minecraft/Fabric runtime, so it must not be bundled into the mod jar.
+    compileOnly(libs.slf4j.api)
 
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testRuntimeOnly(libs.slf4j.api)
 }
 
 val sharedProtoDir = rootProject.file("../proto")
