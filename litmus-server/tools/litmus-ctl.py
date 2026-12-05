@@ -14,6 +14,7 @@ Run it with uv so the interpreter is pinned by the inline script metadata above:
     uv run litmus-server/tools/litmus-ctl.py spawn litmus_bot1 0 -60 0
     uv run litmus-server/tools/litmus-ctl.py list
     uv run litmus-server/tools/litmus-ctl.py remove litmus_bot1
+    uv run litmus-server/tools/litmus-ctl.py body litmus_bot1
 
 The script only uses the standard library, so plain ``python3`` also works when uv is
 not installed.
@@ -35,6 +36,7 @@ CLIENT_HELLO, SERVER_HELLO = 0x01, 0x02
 SPAWN, SPAWN_RESULT = 0x10, 0x11
 REMOVE, REMOVE_RESULT = 0x12, 0x13
 LIST, LIST_RESULT = 0x14, 0x15
+GET_BODY, GET_BODY_RESULT = 0x16, 0x17
 
 FLAG_LZ4 = 0x01
 
@@ -177,6 +179,9 @@ def parse_fields(data):
                     break
             value = data[index:index + length]
             index += length
+        elif wire == 5:
+            value = struct.unpack("<f", data[index:index + 4])[0]
+            index += 4
         else:
             raise ValueError(f"unsupported wire type {wire}")
         out.append((number, wire, value))
@@ -193,6 +198,17 @@ def describe_player(payload):
             f"uuid={player.get(2, b'?').decode()} "
             f"dim={player.get(3, b'?').decode()} "
             f"xyz=({player.get(4, 0.0):.1f}, {player.get(5, 0.0):.1f}, {player.get(6, 0.0):.1f})")
+
+
+def describe_body(payload):
+    body = as_dict(payload)
+    return (f"{body.get(1, b'?').decode()} "
+            f"uuid={body.get(2, b'?').decode()} "
+            f"dim={body.get(3, b'?').decode()} "
+            f"xyz=({body.get(4, 0.0):.1f}, {body.get(5, 0.0):.1f}, {body.get(6, 0.0):.1f}) "
+            f"yaw={body.get(7, 0.0):.1f} pitch={body.get(8, 0.0):.1f} "
+            f"mode={body.get(9, b'?').decode()} flying={bool(body.get(10, 0))} "
+            f"health={body.get(11, 0.0):.1f} food={body.get(12, 0)} air={body.get(13, 0)}")
 
 
 def parse_spawn_args(argv):
@@ -253,6 +269,16 @@ def request_list(sock):
     return 0
 
 
+def request_body(sock, name):
+    sock.sendall(frame(GET_BODY, field_string(1, name)))
+    response = as_dict(read_frame(sock)[1])
+    if response.get(1) == 1:
+        print(describe_body(response[2]))
+        return 0
+    print(f"body failed: error={response.get(3)} {response.get(4, b'').decode()}")
+    return 1
+
+
 def parse_command(command, argv):
     """Return an action taking the connected socket, or None after printing usage."""
     if command == "spawn":
@@ -269,6 +295,12 @@ def parse_command(command, argv):
         return lambda sock: request_remove(sock, name)
     if command == "list":
         return request_list
+    if command == "body":
+        if len(argv) < 3:
+            print("usage: body <name>")
+            return None
+        name = argv[2]
+        return lambda sock: request_body(sock, name)
     print(f"unknown command: {command}")
     return None
 

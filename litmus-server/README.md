@@ -40,6 +40,7 @@ list and stands where you spawned it; `list` and `remove` work the same way:
 
 ```bash
 LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py list
+LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py body litmus_bot1
 LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py remove litmus_bot1
 ```
 
@@ -99,6 +100,8 @@ Every message is one frame:
 | `0x13` | server → client | `RemoveFakePlayerResponse{ok, error, message}` |
 | `0x14` | client → server | `ListFakePlayersRequest{}` |
 | `0x15` | server → client | `ListFakePlayersResponse{players[], error, message}` |
+| `0x16` | client → server | `GetFakePlayerBodyRequest{name}` |
+| `0x17` | server → client | `GetFakePlayerBodyResponse{ok, body, error, message}` |
 
 The schema lives in
 [`core/src/main/proto/litmus/server/v1/server.proto`](core/src/main/proto/litmus/server/v1/server.proto).
@@ -106,6 +109,12 @@ The schema lives in
 `SpawnFakePlayerRequest` fields: `name`, `x`, `y`, `z`, `yaw`, `pitch`, `dimension`
 (default `minecraft:overworld`), `game_mode` (`survival`/`creative`/`adventure`/
 `spectator`, default `survival`), `flying`.
+
+`FakePlayerBody` answers `GET_FAKE_PLAYER_BODY` with the same fields for one connected
+bot, plus live state: `health`, `food_level` (0-20) and `air` (remaining breath in
+ticks; 300 when full). Position, rotation, game mode, flying and vitals are read from
+the entity at query time, so they reflect hits, drowning and movement. A name that is
+not a connected fake player yields `ERROR_CODE_PLAYER_NOT_FOUND`.
 
 ### Session rules
 
