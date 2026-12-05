@@ -7,7 +7,7 @@ import dev.litmus.server.core.spi.FakePlayerInfo;
 import dev.litmus.server.core.spi.FakePlayerService;
 import dev.litmus.server.core.spi.FakePlayerSpawn;
 import dev.litmus.server.core.spi.PlayerNames;
-import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -98,7 +98,7 @@ public final class CarpetFakePlayerService implements FakePlayerService {
             throw new FakePlayerException(ErrorCode.ERROR_CODE_UNKNOWN_DIMENSION,
                     "invalid dimension key: " + dimension, e);
         }
-        ResourceKey<Level> key = ResourceKey.create(Registry.DIMENSION_REGISTRY, location);
+        ResourceKey<Level> key = ResourceKey.create(Registries.DIMENSION, location);
         if (server.getLevel(key) == null) {
             throw new FakePlayerException(ErrorCode.ERROR_CODE_UNKNOWN_DIMENSION,
                     "unknown dimension: " + dimension);

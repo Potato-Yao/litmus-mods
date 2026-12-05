@@ -5,15 +5,15 @@ protobuf-plugin = "0.9.4"
 protobuf = "4.28.2"
 lz4 = "1.8.0"
 junit = "5.11.3"
-# Matches the slf4j-api shipped with the MC 1.19.2 / Fabric runtime
-slf4j = "1.8.0-beta4"
+# Matches the slf4j-api shipped with the MC 1.19.4 / Fabric runtime
+slf4j = "2.0.1"
 # Carpet fake player API: compile/dev runtime only, never bundled into the mod jar
-carpet = "1.4.84"
+carpet = "1.4.101"
 
 # Minecraft 1.19.x target (update here when targeting newer MC versions)
-minecraft = "1.19.2"
+minecraft = "1.19.4"
 fabric-loader = "0.16.9"
-fabric-api = "0.77.0+1.19.2"
+fabric-api = "0.87.2+1.19.4"
 
 [libraries]
 protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }

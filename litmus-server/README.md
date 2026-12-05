@@ -35,7 +35,7 @@ LITMUS_AUTH_TOKEN=test-token python3 litmus-server/tools/litmus-ctl.py \
   spawn litmus_bot1 0 -60 0
 ```
 
-Join `localhost:25565` from a Minecraft 1.19.2 client. The bot appears in the tab
+Join `localhost:25565` from a Minecraft 1.19.4 client. The bot appears in the tab
 list and stands where you spawned it; `list` and `remove` work the same way:
 
 ```bash
