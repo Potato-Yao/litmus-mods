@@ -15,6 +15,8 @@ Run it with uv so the interpreter is pinned by the inline script metadata above:
     uv run litmus-server/tools/litmus-ctl.py list
     uv run litmus-server/tools/litmus-ctl.py remove litmus_bot1
     uv run litmus-server/tools/litmus-ctl.py body litmus_bot1
+    uv run litmus-server/tools/litmus-ctl.py inventory litmus_bot1
+    uv run litmus-server/tools/litmus-ctl.py equipment litmus_bot1
 
 The script only uses the standard library, so plain ``python3`` also works when uv is
 not installed.
@@ -37,6 +39,8 @@ SPAWN, SPAWN_RESULT = 0x10, 0x11
 REMOVE, REMOVE_RESULT = 0x12, 0x13
 LIST, LIST_RESULT = 0x14, 0x15
 GET_BODY, GET_BODY_RESULT = 0x16, 0x17
+INVENTORY, INVENTORY_RESULT = 0x18, 0x19
+EQUIPMENT, EQUIPMENT_RESULT = 0x1A, 0x1B
 
 FLAG_LZ4 = 0x01
 
@@ -211,6 +215,41 @@ def describe_body(payload):
             f"health={body.get(11, 0.0):.1f} food={body.get(12, 0)} air={body.get(13, 0)}")
 
 
+def describe_item(payload):
+    item = as_dict(payload)
+    item_id = item.get(1, b"").decode()
+    if not item_id:
+        return "empty"
+    count = item.get(2, 0)
+    damage = item.get(3, 0)
+    max_damage = item.get(4, 0)
+    durability = f" {max_damage - damage}/{max_damage}" if max_damage else ""
+    return f"{item_id} x{count}{durability}"
+
+
+def describe_inventory(payload):
+    fields = parse_fields(payload)
+    off_hand = next((value for number, _wire, value in fields if number == 1), b"")
+    hotbar = [value for number, _wire, value in fields if number == 2]
+    others = [value for number, _wire, value in fields if number == 3]
+
+    lines = [f"off_hand: {describe_item(off_hand)}"]
+    slots = " | ".join(f"[{index}] {describe_item(item)}" for index, item in enumerate(hotbar))
+    lines.append(f"hotbar  : {slots}")
+    if not others:
+        lines.append("others  : none")
+    for slot_payload in others:
+        slot = as_dict(slot_payload)
+        lines.append(f"others  : [{slot.get(1, -1)}] {describe_item(slot.get(2, b''))}")
+    return "\n".join(lines)
+
+
+def describe_equipment(payload):
+    slots = as_dict(payload)
+    return " ".join(f"{name}={describe_item(slots.get(number, b''))}"
+                    for number, name in ((1, "head"), (2, "chest"), (3, "legs"), (4, "feet")))
+
+
 def parse_spawn_args(argv):
     """Validate spawn arguments before any connection is made."""
     if len(argv) < 3 or (len(argv) > 3 and len(argv) != 6):
@@ -279,6 +318,26 @@ def request_body(sock, name):
     return 1
 
 
+def request_inventory(sock, name):
+    sock.sendall(frame(INVENTORY, field_string(1, name)))
+    response = as_dict(read_frame(sock)[1])
+    if response.get(1) == 1:
+        print(describe_inventory(response[2]))
+        return 0
+    print(f"inventory failed: error={response.get(3)} {response.get(4, b'').decode()}")
+    return 1
+
+
+def request_equipment(sock, name):
+    sock.sendall(frame(EQUIPMENT, field_string(1, name)))
+    response = as_dict(read_frame(sock)[1])
+    if response.get(1) == 1:
+        print(describe_equipment(response[2]))
+        return 0
+    print(f"equipment failed: error={response.get(3)} {response.get(4, b'').decode()}")
+    return 1
+
+
 def parse_command(command, argv):
     """Return an action taking the connected socket, or None after printing usage."""
     if command == "spawn":
@@ -295,6 +354,18 @@ def parse_command(command, argv):
         return lambda sock: request_remove(sock, name)
     if command == "list":
         return request_list
+    if command == "inventory":
+        if len(argv) < 3:
+            print("usage: inventory <name>")
+            return None
+        name = argv[2]
+        return lambda sock: request_inventory(sock, name)
+    if command == "equipment":
+        if len(argv) < 3:
+            print("usage: equipment <name>")
+            return None
+        name = argv[2]
+        return lambda sock: request_equipment(sock, name)
     if command == "body":
         if len(argv) < 3:
             print("usage: body <name>")

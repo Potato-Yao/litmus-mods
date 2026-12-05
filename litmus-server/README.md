@@ -41,6 +41,8 @@ list and stands where you spawned it; `list` and `remove` work the same way:
 ```bash
 LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py list
 LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py body litmus_bot1
+LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py inventory litmus_bot1
+LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py equipment litmus_bot1
 LITMUS_AUTH_TOKEN=test-token uv run litmus-server/tools/litmus-ctl.py remove litmus_bot1
 ```
 
@@ -102,6 +104,10 @@ Every message is one frame:
 | `0x15` | server → client | `ListFakePlayersResponse{players[], error, message}` |
 | `0x16` | client → server | `GetFakePlayerBodyRequest{name}` |
 | `0x17` | server → client | `GetFakePlayerBodyResponse{ok, body, error, message}` |
+| `0x18` | client → server | `GetFakePlayerInventoryRequest{name}` |
+| `0x19` | server → client | `GetFakePlayerInventoryResponse{ok, inventory, error, message}` |
+| `0x1A` | client → server | `GetFakePlayerEquipmentRequest{name}` |
+| `0x1B` | server → client | `GetFakePlayerEquipmentResponse{ok, equipment, error, message}` |
 
 The schema lives in
 [`core/src/main/proto/litmus/server/v1/server.proto`](core/src/main/proto/litmus/server/v1/server.proto).
@@ -115,6 +121,27 @@ bot, plus live state: `health`, `food_level` (0-20) and `air` (remaining breath 
 ticks; 300 when full). Position, rotation, game mode, flying and vitals are read from
 the entity at query time, so they reflect hits, drowning and movement. A name that is
 not a connected fake player yields `ERROR_CODE_PLAYER_NOT_FOUND`.
+
+### Inventory layout
+
+`FakePlayerInventory` (type `0x19`) is ordered for consumers that only care about the
+first row:
+
+1. `off_hand` — the left-hand item. Always present, empty or not.
+2. `hotbar` — exactly 9 entries in slot order. An empty slot is still encoded as an
+   empty `ItemStack`, so the number and order of prefix entries never change.
+3. `others` — only the non-empty items of slots 9-35, each with its `slot` index.
+
+The first two sections are a fixed prefix: a consumer can read the off hand and the
+nine hotbar slots and stop, without scanning the remainder. Only `others` is compacted.
+The main-hand item is not a separate entry because it is the selected hotbar slot.
+
+`ItemStack` carries `item_id` (empty for an empty slot), `count`, `damage` and
+`max_damage`. Remaining durability is `max_damage - damage`; `max_damage == 0` means the
+item does not wear out.
+
+`FakePlayerEquipment` (type `0x1B`) reports worn armour as `head`, `chest`, `legs` and
+`feet`. All four are always present and use an empty `ItemStack` when nothing is worn.
 
 ### Session rules
 
