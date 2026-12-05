@@ -35,11 +35,14 @@ loom {
 }
 
 tasks.processResources {
-    val props = mapOf(
-        "version" to project.version.toString(),
-        "minecraft_version" to libs.versions.minecraft.get(),
-        "loader_version" to libs.versions.fabric.loader.get()
-    )
+    val props =
+        mapOf(
+            "version" to project.version.toString(),
+            "minecraft_version" to libs.versions.minecraft.get(),
+            "loader_version" to
+                libs.versions.fabric.loader
+                    .get(),
+        )
     inputs.properties(props)
 
     filesMatching("fabric.mod.json") {
