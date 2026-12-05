@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Minimal litmus-server v1 control client, for manual testing.
+
+It speaks the binary frame protocol and protobuf payloads directly, so it needs no
+build step and no Java classpath. The canonical schema is
+``core/src/main/proto/litmus/server/v1/server.proto``.
+
+Examples:
+    python3 litmus-ctl.py spawn testbot_1 0 64 0
+    python3 litmus-ctl.py spawn testbot_2 10 -60 10
+    python3 litmus-ctl.py list
+    python3 litmus-ctl.py remove testbot_1
+
+Environment:
+    LITMUS_AUTH_TOKEN  bearer token (default: the mod's development token)
+    LITMUS_TARGET      tcp:<host>:<port> or uds:<path>
+                       (default: tcp:127.0.0.1:25599)
+"""
+import os
+import socket
+import struct
+import sys
+
+TOKEN = os.environ.get("LITMUS_AUTH_TOKEN", "dev-token-change-me")
+TARGET = os.environ.get("LITMUS_TARGET", "tcp:127.0.0.1:25599")
+
+CLIENT_HELLO, SERVER_HELLO = 0x01, 0x02
+SPAWN, SPAWN_RESULT = 0x10, 0x11
+REMOVE, REMOVE_RESULT = 0x12, 0x13
+LIST, LIST_RESULT = 0x14, 0x15
+
+FLAG_LZ4 = 0x01
+
+
+def varint(value):
+    out = b""
+    while True:
+        chunk = value & 0x7F
+        value >>= 7
+        if value:
+            out += bytes([chunk | 0x80])
+        else:
+            return out + bytes([chunk])
+
+
+def field_string(number, text):
+    data = text.encode()
+    return bytes([number << 3 | 2]) + varint(len(data)) + data
+
+
+def field_double(number, value):
+    return bytes([number << 3 | 1]) + struct.pack("<d", value)
+
+
+def frame(message_type, payload):
+    return b"LM" + bytes([1, 0, message_type]) + struct.pack("<I", len(payload)) + payload
+
+
+def connect(target):
+    kind, _, address = target.partition(":")
+    if kind == "tcp":
+        host, _, port = address.rpartition(":")
+        return socket.create_connection((host, int(port)), timeout=15)
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.settimeout(15)
+    connection.connect(address)
+    return connection
+
+
+def receive_exactly(sock, count):
+    buffer = b""
+    while len(buffer) < count:
+        chunk = sock.recv(count - len(buffer))
+        if not chunk:
+            raise EOFError("server closed the connection")
+        buffer += chunk
+    return buffer
+
+
+def lz4_decompress(payload):
+    """Decode the litmus layout: 4-byte LE size followed by one LZ4 block."""
+    expected = struct.unpack("<I", payload[:4])[0]
+    source = payload[4:]
+    out = bytearray()
+    index = 0
+    try:
+        while index < len(source):
+            token = source[index]
+            index += 1
+            literals = token >> 4
+            if literals == 15:
+                while True:
+                    extra = source[index]
+                    index += 1
+                    literals += extra
+                    if extra != 255:
+                        break
+            out += source[index:index + literals]
+            index += literals
+            if index >= len(source):
+                break
+            offset = source[index] | (source[index + 1] << 8)
+            index += 2
+            match = token & 0x0F
+            if match == 15:
+                while True:
+                    extra = source[index]
+                    index += 1
+                    match += extra
+                    if extra != 255:
+                        break
+            match += 4
+            start = len(out) - offset
+            for shifted in range(match):
+                out.append(out[start + shifted])
+    except IndexError as error:
+        raise ValueError("truncated lz4 block") from error
+    if len(out) != expected:
+        raise ValueError(f"lz4 size mismatch: got {len(out)}, expected {expected}")
+    return bytes(out)
+
+
+def read_frame(sock):
+    header = receive_exactly(sock, 9)
+    flags = header[3]
+    length = struct.unpack("<I", header[5:9])[0]
+    payload = receive_exactly(sock, length)
+    if flags & FLAG_LZ4:
+        payload = lz4_decompress(payload)
+    return header[4], payload
+
+
+def parse_fields(data):
+    out = []
+    index = 0
+    while index < len(data):
+        tag = shift = 0
+        while True:
+            byte = data[index]
+            index += 1
+            tag |= (byte & 0x7F) << shift
+            shift += 7
+            if not byte & 0x80:
+                break
+        number, wire = tag >> 3, tag & 7
+        if wire == 0:
+            value = shift = 0
+            while True:
+                byte = data[index]
+                index += 1
+                value |= (byte & 0x7F) << shift
+                shift += 7
+                if not byte & 0x80:
+                    break
+        elif wire == 1:
+            value = struct.unpack("<d", data[index:index + 8])[0]
+            index += 8
+        elif wire == 2:
+            length = shift = 0
+            while True:
+                byte = data[index]
+                index += 1
+                length |= (byte & 0x7F) << shift
+                shift += 7
+                if not byte & 0x80:
+                    break
+            value = data[index:index + length]
+            index += length
+        else:
+            raise ValueError(f"unsupported wire type {wire}")
+        out.append((number, wire, value))
+    return out
+
+
+def as_dict(data):
+    return {number: value for number, _wire, value in parse_fields(data)}
+
+
+def describe_player(payload):
+    player = as_dict(payload)
+    return (f"{player.get(1, b'?').decode()} "
+            f"uuid={player.get(2, b'?').decode()} "
+            f"dim={player.get(3, b'?').decode()} "
+            f"xyz=({player.get(4, 0.0):.1f}, {player.get(5, 0.0):.1f}, {player.get(6, 0.0):.1f})")
+
+
+def run(argv):
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+    command = argv[1]
+
+    with connect(TARGET) as sock:
+        sock.sendall(frame(CLIENT_HELLO, field_string(1, TOKEN)))
+        hello = as_dict(read_frame(sock)[1])
+        if hello.get(1) != 1:
+            print(f"handshake failed: error={hello.get(3)} {hello.get(4, b'').decode()}")
+            return 1
+
+        if command == "spawn":
+            if len(argv) < 3:
+                print("usage: spawn <name> [x y z]")
+                return 2
+            name = argv[2]
+            x, y, z = (float(value) for value in (argv[3:6] if len(argv) >= 6 else (0, 64, 0)))
+            request = (field_string(1, name)
+                       + field_double(2, x) + field_double(3, y) + field_double(4, z)
+                       + field_double(5, 90.0) + field_double(6, 0.0))
+            sock.sendall(frame(SPAWN, request))
+            response = as_dict(read_frame(sock)[1])
+            if response.get(1) == 1:
+                print(f"spawned {describe_player(response[2])}")
+                return 0
+            print(f"spawn failed: error={response.get(3)} {response.get(4, b'').decode()}")
+            return 1
+
+        if command == "remove":
+            if len(argv) < 3:
+                print("usage: remove <name>")
+                return 2
+            sock.sendall(frame(REMOVE, field_string(1, argv[2])))
+            response = as_dict(read_frame(sock)[1])
+            if response.get(1) == 1:
+                print(f"removed {argv[2]}")
+                return 0
+            print(f"remove failed: error={response.get(2)} {response.get(3, b'').decode()}")
+            return 1
+
+        if command == "list":
+            sock.sendall(frame(LIST, b""))
+            payload = read_frame(sock)[1]
+            players = [value for number, _wire, value in parse_fields(payload) if number == 1]
+            if not players:
+                print("no fake players connected")
+                return 0
+            for player in players:
+                print(describe_player(player))
+            return 0
+
+    print(f"unknown command: {command}")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv))

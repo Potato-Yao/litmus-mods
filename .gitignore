@@ -23,3 +23,7 @@ bin/
 .DS_Store
 *.log
 hs_err_pid*.log
+
+# Python tools
+__pycache__/
+*.pyc

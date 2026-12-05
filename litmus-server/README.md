@@ -19,6 +19,34 @@ action frames are not implemented yet.
 The `core` module is Minecraft-free; `fabric` is the only place that touches
 Minecraft or Carpet classes.
 
+## Manual check with a Minecraft client
+
+The mod is server-side only, so an unmodded client works. The dev run directory
+(`litmus-server/fabric/run/`) needs `eula=true` once; setting `online-mode=false`
+there lets any client join without a Microsoft account.
+
+```bash
+# terminal 1 - start the dev server with both IPC listeners enabled
+LITMUS_AUTH_TOKEN=test-token LITMUS_TCP_PORT=25599 \
+  ./gradlew :litmus-server:fabric:runServer
+
+# terminal 2 - spawn a fake player using your own F3 coordinates
+LITMUS_AUTH_TOKEN=test-token python3 litmus-server/tools/litmus-ctl.py \
+  spawn litmus_bot1 0 -60 0
+```
+
+Join `localhost:25565` from a Minecraft 1.19.2 client. The bot appears in the tab
+list and stands where you spawned it; `list` and `remove` work the same way:
+
+```bash
+LITMUS_AUTH_TOKEN=test-token python3 litmus-server/tools/litmus-ctl.py list
+LITMUS_AUTH_TOKEN=test-token python3 litmus-server/tools/litmus-ctl.py remove litmus_bot1
+```
+
+`litmus-ctl.py` speaks the frame protocol directly and needs only Python 3. It also
+decodes compressed replies, so it doubles as a cross-language check of the wire
+format.
+
 ## Configuration
 
 Read from the environment at server start:
@@ -96,6 +124,13 @@ rejected with `ERROR_CODE_NAME_TAKEN`.
 - `stop()` closes listeners and sessions but leaves fake players connected, so
   Carpet's own persistence rules decide their fate across restarts.
 - Removing a fake player disconnects it with `removed by litmus-server`.
+- Carpet resolves the requested name through the server profile cache. A name owned
+  by a real Mojang account resolves to that account: the reply then reports its
+  canonical capitalisation, a random (v4) UUID and its skin. Unclaimed names keep the
+  exact spelling and get an offline (v3) UUID. Prefer clearly unclaimed names such as
+  `litmus_bot1` for reproducible bots.
+- `remove` matches names case-insensitively, and the spawn reply always reports the
+  name the server actually used.
 
 ## Error codes
 
