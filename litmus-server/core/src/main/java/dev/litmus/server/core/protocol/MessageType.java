@@ -27,7 +27,8 @@ public enum MessageType {
     CHUNK_SECTION_DATA(0x0032),
     BLOCK_DELTA_BATCH(0x0033),
     ENTITY_SNAPSHOT(0x0034),
-    BOT_EVENT_BATCH(0x0035);
+    BOT_EVENT_BATCH(0x0035),
+    SHM_SECTION_BATCH(0x0036);
 
     private final int code;
 
