@@ -1,0 +1,59 @@
+name: Publish Mod
+
+on:
+  push:
+    tags:
+      - "v*-*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Parse mod name and version from tag
+        id: tag
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          STRIPPED="${TAG#v}"
+          MOD_VERSION="${STRIPPED%%-*}"
+          MOD_NAME="${STRIPPED#*-}"
+          if [[ -z "${MOD_VERSION}" || -z "${MOD_NAME}" || "${MOD_NAME}" == "${STRIPPED}" ]]; then
+            echo "::error::Tag '${TAG}' must match v<version>-<mod> (e.g. v0.1.0-litmus-server)"
+            exit 1
+          fi
+          if [[ ! -f "${MOD_NAME}/fabric/build.gradle.kts" ]]; then
+            echo "::error::Mod '${MOD_NAME}' not found (${MOD_NAME}/fabric/build.gradle.kts missing)"
+            exit 1
+          fi
+          echo "mod=${MOD_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "version=${MOD_VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Test and build ${{ steps.tag.outputs.mod }} (${{ steps.tag.outputs.version }})
+        run: |
+          ./gradlew \
+            ":${{ steps.tag.outputs.mod }}:core:test" \
+            ":${{ steps.tag.outputs.mod }}:fabric:build" \
+            "-Pmod_version=${{ steps.tag.outputs.version }}" \
+            --no-daemon
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "${{ steps.tag.outputs.mod }} v${{ steps.tag.outputs.version }}"
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.tag.outputs.version, 'rc') || contains(steps.tag.outputs.version, 'alpha') || contains(steps.tag.outputs.version, 'beta') }}
+          files: |
+            ${{ steps.tag.outputs.mod }}/fabric/build/libs/*.jar
