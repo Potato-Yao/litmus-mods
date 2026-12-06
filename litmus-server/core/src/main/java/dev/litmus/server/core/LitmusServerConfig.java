@@ -1,71 +1,61 @@
 package dev.litmus.server.core;
 
-import dev.litmus.server.core.net.FrameCodec;
-
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.Objects;
 
 /**
- * Resolved runtime settings for the embedded IPC bridge.
- *
- * <p>Platform layers read environment or config files and build this record; core never
- * looks at the environment itself. At least one transport must be enabled.</p>
- *
- * @param unixSocketPath  unix domain socket to listen on, or {@code null} to disable UDS.
- * @param tcpBindAddress  interface address for the TCP listener; defaults to loopback.
- * @param tcpPort         TCP port, or {@code null} to disable TCP.
- * @param handshakeTimeout maximum time a client may take to send its first frame.
- * @param commandTimeout   maximum time to wait for the server thread to answer a command.
- * @param maxFrameBytes    largest accepted decompressed frame payload.
+ * Runtime configuration for {@code litmus-server}.
  */
-public record LitmusServerConfig(Path unixSocketPath,
-                                 String tcpBindAddress,
-                                 Integer tcpPort,
-                                 Duration handshakeTimeout,
-                                 Duration commandTimeout,
-                                 int maxFrameBytes) {
-    public static final String DEFAULT_TCP_BIND_ADDRESS = "127.0.0.1";
-    public static final Duration DEFAULT_HANDSHAKE_TIMEOUT = Duration.ofSeconds(5);
-    public static final Duration DEFAULT_COMMAND_TIMEOUT = Duration.ofSeconds(5);
+public record LitmusServerConfig(
+        Path socketPath,
+        String authToken,
+        long authTimeoutMillis,
+        int maxCommandsPerTick,
+        int maxChunkExtractionsPerTick,
+        int maxPendingOutboundFrames) {
+
+    public static final int DEFAULT_MAX_COMMANDS_PER_TICK = 256;
+    public static final int DEFAULT_MAX_CHUNK_EXTRACTIONS_PER_TICK = 12;
+    public static final int DEFAULT_MAX_PENDING_OUTBOUND_FRAMES = 512;
+    public static final long DEFAULT_AUTH_TIMEOUT_MILLIS = 5_000L;
 
     public LitmusServerConfig {
-        if (unixSocketPath == null && tcpPort == null) {
-            throw new IllegalArgumentException("at least one transport must be enabled");
+        Objects.requireNonNull(socketPath, "socketPath");
+        Objects.requireNonNull(authToken, "authToken");
+        if (authToken.isBlank()) {
+            throw new IllegalArgumentException("authToken must not be blank");
         }
-        if (tcpPort != null && (tcpPort < 1 || tcpPort > 0xFFFF)) {
-            throw new IllegalArgumentException("tcpPort out of range: " + tcpPort);
+        if (authTimeoutMillis <= 0) {
+            throw new IllegalArgumentException("authTimeoutMillis must be positive");
         }
-        tcpBindAddress = tcpBindAddress == null || tcpBindAddress.isBlank()
-                ? DEFAULT_TCP_BIND_ADDRESS
-                : tcpBindAddress.trim();
-        requirePositive(handshakeTimeout, "handshakeTimeout");
-        requirePositive(commandTimeout, "commandTimeout");
-        if (maxFrameBytes <= 0) {
-            throw new IllegalArgumentException("maxFrameBytes must be positive: " + maxFrameBytes);
+        if (maxCommandsPerTick <= 0) {
+            throw new IllegalArgumentException("maxCommandsPerTick must be positive");
+        }
+        if (maxChunkExtractionsPerTick <= 0) {
+            throw new IllegalArgumentException("maxChunkExtractionsPerTick must be positive");
+        }
+        if (maxPendingOutboundFrames <= 0) {
+            throw new IllegalArgumentException("maxPendingOutboundFrames must be positive");
         }
     }
 
-    /**
-     * UDS-only configuration with default timeouts.
-     */
-    public static LitmusServerConfig unixSocket(Path socketPath) {
-        return new LitmusServerConfig(socketPath, DEFAULT_TCP_BIND_ADDRESS, null,
-                DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_COMMAND_TIMEOUT, FrameCodec.DEFAULT_MAX_PAYLOAD);
-    }
+    public static LitmusServerConfig fromEnvironment(Path defaultSocketDir) {
+        String envSocket = System.getenv("LITMUS_SOCKET_PATH");
+        Path socketPath = (envSocket != null && !envSocket.isBlank())
+                ? Path.of(envSocket)
+                : defaultSocketDir.resolve("litmus.sock");
 
-    /**
-     * @return a copy of this configuration that also listens on TCP.
-     */
-    public LitmusServerConfig withTcp(String bindAddress, int port) {
-        return new LitmusServerConfig(unixSocketPath, bindAddress, port,
-                handshakeTimeout, commandTimeout, maxFrameBytes);
-    }
-
-    private static void requirePositive(Duration value, String name) {
-        Objects.requireNonNull(value, name);
-        if (value.isNegative() || value.isZero()) {
-            throw new IllegalArgumentException(name + " must be positive: " + value);
+        String token = System.getenv("LITMUS_AUTH_TOKEN");
+        if (token == null || token.isBlank()) {
+            throw new IllegalStateException("LITMUS_AUTH_TOKEN environment variable must be set");
         }
+
+        return new LitmusServerConfig(
+                socketPath,
+                token,
+                DEFAULT_AUTH_TIMEOUT_MILLIS,
+                DEFAULT_MAX_COMMANDS_PER_TICK,
+                DEFAULT_MAX_CHUNK_EXTRACTIONS_PER_TICK,
+                DEFAULT_MAX_PENDING_OUTBOUND_FRAMES);
     }
 }

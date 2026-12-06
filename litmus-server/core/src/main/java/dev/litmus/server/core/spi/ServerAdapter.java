@@ -1,16 +1,26 @@
 package dev.litmus.server.core.spi;
 
+import dev.litmus.server.protocol.v1.PaletteSync;
+import dev.litmus.server.protocol.v1.TickControlRequest;
+import dev.litmus.server.protocol.v1.TickControlResponse;
+
+import java.util.List;
+
 /**
- * Version-agnostic Minecraft server adapter implemented by platform modules (e.g. Fabric 1.19.x).
+ * Platform-agnostic server metadata and tick-control SPI implemented by the Fabric adapter.
  */
 public interface ServerAdapter {
-    /**
-     * @return current server tick count.
-     */
+    String serverVersion();
+
+    String mcVersion();
+
+    float targetTps();
+
     long currentTick();
 
-    /**
-     * Schedule a task to run on the Minecraft server main thread.
-     */
-    void executeOnServerThread(Runnable task);
+    List<String> dimensionIds();
+
+    PaletteSync paletteSync();
+
+    TickControlResponse controlTick(TickControlRequest request);
 }

@@ -5,19 +5,22 @@ import java.security.MessageDigest;
 import java.util.Objects;
 
 /**
- * Constant-time token authentication policy for litmus-server IPC connections.
+ * Constant-time token verification policy for UDS/IPC handshakes.
  */
 public final class AuthPolicy {
     private final byte[] expectedTokenBytes;
 
     public AuthPolicy(String expectedToken) {
         Objects.requireNonNull(expectedToken, "expectedToken");
-        if (expectedToken.isEmpty()) {
-            throw new IllegalArgumentException("expectedToken must not be empty");
+        if (expectedToken.isBlank()) {
+            throw new IllegalArgumentException("Auth token must not be blank");
         }
         this.expectedTokenBytes = expectedToken.getBytes(StandardCharsets.UTF_8);
     }
 
+    /**
+     * Verifies {@code candidateToken} in constant time using {@link MessageDigest#isEqual}.
+     */
     public boolean verify(String candidateToken) {
         if (candidateToken == null || candidateToken.isEmpty()) {
             return false;
