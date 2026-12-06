@@ -12,10 +12,12 @@ dependencies {
     implementation(libs.lz4.java)
     // Shipped by the Minecraft/Fabric runtime, so it must not be bundled into the mod jar.
     compileOnly(libs.slf4j.api)
+    compileOnly(libs.netty.all)
 
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testRuntimeOnly(libs.slf4j.api)
+    testImplementation(libs.netty.all)
 }
 
 val sharedProtoDir = rootProject.file("../proto")
