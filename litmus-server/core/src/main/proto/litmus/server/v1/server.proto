@@ -2,208 +2,394 @@ syntax = "proto3";
 
 package litmus.server.v1;
 
-option java_package = "dev.litmus.server.core.protocol";
+option java_package = "dev.litmus.server.protocol.v1";
 option java_multiple_files = true;
-option java_outer_classname = "LitmusServerProtocol";
 
-// Wire contract for litmus-server v1.
-//
-// Every message is carried as the payload of a single litmus frame (see
-// dev.litmus.server.core.net.FrameCodec). The frame type byte selects which
-// message is encoded on the wire:
-//
-//   0x01 CLIENT_HELLO            -> ClientHello
-//   0x02 SERVER_HELLO            <- ServerHello
-//   0x10 SPAWN_FAKE_PLAYER       -> SpawnFakePlayerRequest
-//   0x11 SPAWN_FAKE_PLAYER_RESULT<- SpawnFakePlayerResponse
-//   0x12 REMOVE_FAKE_PLAYER      -> RemoveFakePlayerRequest
-//   0x13 REMOVE_FAKE_PLAYER_RESULT <- RemoveFakePlayerResponse
-//   0x14 LIST_FAKE_PLAYERS       -> ListFakePlayersRequest
-//   0x15 LIST_FAKE_PLAYERS_RESULT<- ListFakePlayersResponse
-//   0x16 GET_FAKE_PLAYER_BODY     -> GetFakePlayerBodyRequest
-//   0x17 GET_FAKE_PLAYER_BODY_RESULT <- GetFakePlayerBodyResponse
-//   0x18 GET_FAKE_PLAYER_INVENTORY   -> GetFakePlayerInventoryRequest
-//   0x19 GET_FAKE_PLAYER_INVENTORY_RESULT <- GetFakePlayerInventoryResponse
-//   0x1A GET_FAKE_PLAYER_EQUIPMENT   -> GetFakePlayerEquipmentRequest
-//   0x1B GET_FAKE_PLAYER_EQUIPMENT_RESULT <- GetFakePlayerEquipmentResponse
-//
-// A connection must send CLIENT_HELLO as its very first frame; every other
-// first frame is a protocol violation and the server closes the connection.
+// ---- System & Auth ----
 
-// First frame sent by a client. Must precede any command.
-message ClientHello {
-  string auth_token = 1;
+message AuthRequest {
+  uint32 protocol_version = 1;
+  string token = 2;
+  bool supports_lz4 = 3;
+  string client_name = 4;
 }
 
-// Answer to ClientHello. When ok is false the server closes the connection
-// immediately after sending this frame.
-message ServerHello {
-  bool ok = 1;
-  uint32 protocol_version = 2;
-  ErrorCode error = 3;
-  string message = 4;
+message AuthResponse {
+  string server_version = 1;
+  string mc_version = 2;
+  float tps_target = 3;
+  repeated string dimensions = 4;
+  uint64 palette_hash = 5;
 }
 
-// Machine-readable failure reasons shared by every response.
-enum ErrorCode {
-  ERROR_CODE_UNSPECIFIED = 0;
-  ERROR_CODE_UNAUTHORIZED = 1;
-  ERROR_CODE_INVALID_REQUEST = 2;
-  ERROR_CODE_INVALID_NAME = 3;
-  ERROR_CODE_NAME_TAKEN = 4;
-  ERROR_CODE_PLAYER_NOT_FOUND = 5;
-  ERROR_CODE_UNKNOWN_DIMENSION = 6;
-  ERROR_CODE_INVALID_GAME_MODE = 7;
-  ERROR_CODE_CARPET_MISSING = 8;
-  ERROR_CODE_TIMEOUT = 9;
-  ERROR_CODE_SERVER_NOT_READY = 10;
-  ERROR_CODE_INTERNAL = 11;
+message ErrorPayload {
+  uint32 code = 1;
+  string message = 2;
 }
 
-// Snapshot of one fake player currently present on the server.
-message FakePlayer {
+message ServerShutdown {
+  string reason = 1;
+}
+
+enum TickMode {
+  TICK_MODE_REALTIME = 0;
+  TICK_MODE_FROZEN = 1;
+  TICK_MODE_STEP = 2;
+}
+
+message TickControlRequest {
+  TickMode mode = 1;
+  uint32 step_ticks = 2;
+}
+
+message TickControlResponse {
+  bool frozen = 1;
+  uint32 remaining_steps = 2;
+  uint64 current_tick = 3;
+}
+
+// ---- Bot Lifecycle & Observation Profile ----
+
+enum GameMode {
+  GAME_MODE_SURVIVAL = 0;
+  GAME_MODE_CREATIVE = 1;
+  GAME_MODE_ADVENTURE = 2;
+  GAME_MODE_SPECTATOR = 3;
+}
+
+message BotSpawnRequest {
   string name = 1;
-  string uuid = 2;
-  // Fully qualified dimension key, e.g. "minecraft:overworld".
-  string dimension = 3;
-  double x = 4;
-  double y = 5;
-  double z = 6;
-}
-
-message SpawnFakePlayerRequest {
-  string name = 1;
-  double x = 2;
-  double y = 3;
-  double z = 4;
-  double yaw = 5;
-  double pitch = 6;
-  // Fully qualified dimension key; empty selects "minecraft:overworld".
-  string dimension = 7;
-  // One of survival / creative / adventure / spectator; empty selects survival.
-  string game_mode = 8;
+  string dimension = 2;
+  double x = 3;
+  double y = 4;
+  double z = 5;
+  float yaw = 6;
+  float pitch = 7;
+  GameMode gamemode = 8;
   bool flying = 9;
 }
 
-message SpawnFakePlayerResponse {
-  bool ok = 1;
-  FakePlayer player = 2;
-  ErrorCode error = 3;
-  string message = 4;
+message BotSpawnResponse {
+  uint32 bot_id = 1;
+  string name = 2;
+  string uuid = 3;
+  string dimension = 4;
+  double x = 5;
+  double y = 6;
+  double z = 7;
 }
 
-message RemoveFakePlayerRequest {
-  string name = 1;
+message BotDespawnRequest {
+  uint32 bot_id = 1;
+  string reason = 2;
 }
 
-message RemoveFakePlayerResponse {
-  bool ok = 1;
-  ErrorCode error = 2;
-  string message = 3;
+message BotDespawnResponse {
+  uint32 bot_id = 1;
+  bool removed = 2;
 }
 
-message ListFakePlayersRequest {}
+message BotListRequest {}
 
-message ListFakePlayersResponse {
-  repeated FakePlayer players = 1;
-  ErrorCode error = 2;
-  string message = 3;
+message BotSummary {
+  uint32 bot_id = 1;
+  string name = 2;
+  string uuid = 3;
+  string dimension = 4;
+  double x = 5;
+  double y = 6;
+  double z = 7;
+  bool alive = 8;
 }
 
-// Request the current physical state of one connected fake player.
-message GetFakePlayerBodyRequest {
-  string name = 1;
+message BotListResponse {
+  repeated BotSummary bots = 1;
 }
 
-// Current physical state of a fake player: the SpawnFakePlayerRequest fields plus
-// live vitals.
-message FakePlayerBody {
-  string name = 1;
-  string uuid = 2;
-  // Fully qualified dimension key, e.g. "minecraft:overworld".
-  string dimension = 3;
-  double x = 4;
-  double y = 5;
-  double z = 6;
-  double yaw = 7;
-  double pitch = 8;
-  // Lowercase game mode name, e.g. "survival".
-  string game_mode = 9;
-  bool flying = 10;
-  // Current health points; the vanilla maximum is 20.
-  float health = 11;
-  // Current food level, 0-20.
-  int32 food_level = 12;
-  // Remaining breath in ticks; the vanilla maximum is 300.
-  int32 air = 13;
+message ObservationProfile {
+  uint32 bot_id = 1;
+  uint32 tick_stride = 2;
+  uint32 chunk_radius = 3;
+  float entity_radius = 4;
+  bool include_light = 5;
+  bool include_inventory = 6;
+  bool include_raycast = 7;
+  bool semantic_mask_only = 8;
 }
 
-message GetFakePlayerBodyResponse {
-  bool ok = 1;
-  FakePlayerBody body = 2;
-  ErrorCode error = 3;
-  string message = 4;
+message SetObservationProfileRequest {
+  ObservationProfile profile = 1;
 }
 
-// One inventory item, reduced to what external engines need.
-message ItemStack {
-  // Fully qualified item id, e.g. "minecraft:diamond_sword". Empty means an empty
-  // slot; fixed-layout slots keep this placeholder so positions never shift.
-  string item_id = 1;
-  int32 count = 2;
-  // Damage already taken; 0 for a fresh or undamageable item.
-  int32 damage = 3;
-  // Damage the item can take before breaking; 0 means it is not damageable.
-  int32 max_damage = 4;
+message SetObservationProfileResponse {
+  uint32 bot_id = 1;
+  bool applied = 2;
 }
 
-// A non-empty item together with the inventory slot it occupies.
-message InventorySlot {
-  // 0-8 are the hotbar, 9-35 the main inventory.
+// ---- Control Interface ----
+
+enum HeldActionMode {
+  HELD_ACTION_UNCHANGED = 0;
+  HELD_ACTION_NONE = 1;
+  HELD_ACTION_ONCE = 2;
+  HELD_ACTION_CONTINUOUS = 3;
+  HELD_ACTION_INTERVAL = 4;
+}
+
+message SelectHotbarSlot {
+  uint32 slot = 1; // 0..8
+}
+
+message DropItem {
+  bool all_stack = 1;
+}
+
+message SwapHands {}
+
+message MountAction {
+  bool only_riders = 1;
+}
+
+message DismountAction {}
+
+enum ContainerClickType {
+  CLICK_PICKUP = 0;
+  CLICK_QUICK_MOVE = 1;
+  CLICK_SWAP = 2;
+  CLICK_CLONE = 3;
+  CLICK_THROW = 4;
+  CLICK_QUICK_CRAFT = 5;
+  CLICK_PICKUP_ALL = 6;
+}
+
+message ClickContainerSlot {
+  int32 container_id = 1;
+  int32 slot = 2;
+  int32 button = 3;
+  ContainerClickType click_type = 4;
+}
+
+message CloseContainer {}
+
+message SendChat {
+  string text = 1;
+}
+
+message RunCommand {
+  string command = 1;
+}
+
+message RespawnAction {}
+
+message StopAllActions {}
+
+message DiscreteAction {
+  oneof action {
+    SelectHotbarSlot select_hotbar_slot = 1;
+    DropItem drop_item = 2;
+    SwapHands swap_hands = 3;
+    MountAction mount = 4;
+    DismountAction dismount = 5;
+    ClickContainerSlot click_container_slot = 6;
+    CloseContainer close_container = 7;
+    SendChat send_chat = 8;
+    RunCommand run_command = 9;
+    RespawnAction respawn = 10;
+    StopAllActions stop_all = 11;
+  }
+}
+
+message BotActionFrame {
+  uint32 bot_id = 1;
+
+  bool has_movement = 2;
+  float forward = 3; // -1..1
+  float strafe = 4;  // -1..1
+  bool sneak = 5;
+  bool sprint = 6;
+  bool jump = 7;
+
+  bool has_look = 8;
+  float yaw = 9;
+  float pitch = 10;
+  bool look_relative = 11;
+
+  HeldActionMode attack_mode = 12;
+  uint32 attack_interval = 13;
+  HeldActionMode use_mode = 14;
+  uint32 use_interval = 15;
+
+  repeated DiscreteAction discrete_actions = 16;
+}
+
+// ---- Observation & World Streaming ----
+
+message MobEffectState {
+  string effect_id = 1;
+  uint32 amplifier = 2;
+  int32 duration = 3;
+}
+
+message ItemStackState {
   int32 slot = 1;
-  ItemStack item = 2;
+  string item_id = 2;
+  uint32 count = 3;
+  int32 damage = 4;
+  int32 max_damage = 5;
 }
 
-// Inventory layout: off hand, then the hotbar, then the compacted remainder.
-//
-// off_hand and hotbar are a fixed prefix: an empty slot is still encoded as an
-// empty ItemStack, so a reader that only cares about the first row can stop
-// early and positions never shift between snapshots. Only `others` is compacted.
-message FakePlayerInventory {
-  // The left hand. Always present, possibly empty.
-  ItemStack off_hand = 1;
-  // Exactly 9 entries in slot order, empty slots preserved.
-  repeated ItemStack hotbar = 2;
-  // Non-empty items of slots 9-35 only.
-  repeated InventorySlot others = 3;
+message InventoryState {
+  uint32 selected_slot = 1;
+  int32 open_container_id = 2;
+  string open_container_title = 3;
+  repeated ItemStackState main_slots = 4;
+  repeated ItemStackState armor_slots = 5;
+  ItemStackState offhand = 6;
+  repeated ItemStackState container_slots = 7;
 }
 
-message GetFakePlayerInventoryRequest {
-  string name = 1;
+enum RaycastHitType {
+  RAYCAST_MISS = 0;
+  RAYCAST_BLOCK = 1;
+  RAYCAST_ENTITY = 2;
 }
 
-message GetFakePlayerInventoryResponse {
-  bool ok = 1;
-  FakePlayerInventory inventory = 2;
-  ErrorCode error = 3;
-  string message = 4;
+message RaycastHit {
+  RaycastHitType hit_type = 1;
+  int32 block_x = 2;
+  int32 block_y = 3;
+  int32 block_z = 4;
+  string block_face = 5;
+  uint32 block_state_id = 6;
+  int32 entity_id = 7;
 }
 
-// Armour currently worn. Every slot is always present, possibly empty.
-message FakePlayerEquipment {
-  ItemStack head = 1;
-  ItemStack chest = 2;
-  ItemStack legs = 3;
-  ItemStack feet = 4;
+message BotTickState {
+  uint64 server_tick = 1;
+  int64 world_time = 2;
+  int64 day_time = 3;
+  uint32 bot_id = 4;
+  string dimension = 5;
+
+  double x = 6;
+  double y = 7;
+  double z = 8;
+  double vx = 9;
+  double vy = 10;
+  double vz = 11;
+  float yaw = 12;
+  float pitch = 13;
+
+  bool on_ground = 14;
+  bool in_water = 15;
+  bool in_lava = 16;
+  bool is_flying = 17;
+  bool is_sneaking = 18;
+  bool is_sprinting = 19;
+  string pose = 20;
+
+  float health = 21;
+  float max_health = 22;
+  float absorption = 23;
+  uint32 food = 24;
+  float saturation = 25;
+  int32 air = 26;
+  int32 xp_level = 27;
+  float xp_progress = 28;
+  bool is_alive = 29;
+  int32 hurt_time = 30;
+
+  repeated MobEffectState effects = 31;
+  uint64 inventory_hash = 32;
+  InventoryState inventory = 33;
+  RaycastHit raycast = 34;
 }
 
-message GetFakePlayerEquipmentRequest {
-  string name = 1;
+message PaletteEntry {
+  uint32 state_id = 1;
+  string block_name = 2;
+  uint32 semantic_mask = 3; // 1-byte bitmask: solid|liquid|climbable|hazardous|interactable
 }
 
-message GetFakePlayerEquipmentResponse {
-  bool ok = 1;
-  FakePlayerEquipment equipment = 2;
-  ErrorCode error = 3;
-  string message = 4;
+message PaletteSync {
+  uint64 palette_hash = 1;
+  repeated PaletteEntry entries = 2;
+}
+
+message ChunkSectionData {
+  string dimension = 1;
+  int32 chunk_x = 2;
+  int32 section_y = 3;
+  int32 chunk_z = 4;
+  bool semantic_mask_only = 5;
+  // When semantic_mask_only=false: 4096 little-endian u32 state IDs (16384 bytes).
+  // When semantic_mask_only=true: 4096 u8 semantic masks (4096 bytes).
+  bytes blocks_packed = 6;
+  bytes sky_light = 7;   // 2048 bytes (4-bit nibbles) or empty
+  bytes block_light = 8; // 2048 bytes (4-bit nibbles) or empty
+}
+
+message BlockDelta {
+  int32 x = 1;
+  int32 y = 2;
+  int32 z = 3;
+  uint32 state_id = 4;
+  uint32 semantic_mask = 5;
+}
+
+message BlockDeltaBatch {
+  uint64 server_tick = 1;
+  string dimension = 2;
+  repeated BlockDelta deltas = 3;
+}
+
+message EntityState {
+  int32 entity_id = 1;
+  string entity_type = 2;
+  double x = 3;
+  double y = 4;
+  double z = 5;
+  double vx = 6;
+  double vy = 7;
+  double vz = 8;
+  float yaw = 9;
+  float pitch = 10;
+  float health = 11;
+  string held_item = 12;
+}
+
+message EntitySnapshotBatch {
+  uint64 server_tick = 1;
+  string dimension = 2;
+  repeated EntityState entities = 3;
+  repeated int32 removed_entity_ids = 4;
+}
+
+enum BotEventType {
+  BOT_EVENT_DAMAGE_TAKEN = 0;
+  BOT_EVENT_DEATH = 1;
+  BOT_EVENT_RESPAWN = 2;
+  BOT_EVENT_CHAT_RECEIVED = 3;
+  BOT_EVENT_ITEM_PICKUP = 4;
+  BOT_EVENT_CONTAINER_OPENED = 5;
+  BOT_EVENT_CONTAINER_CLOSED = 6;
+  BOT_EVENT_ACTION_RESULT = 7;
+}
+
+message BotEvent {
+  BotEventType type = 1;
+  string source = 2;
+  float amount = 3;
+  double dir_x = 4;
+  double dir_y = 5;
+  double dir_z = 6;
+  string message = 7;
+  int32 container_id = 8;
+  bool success = 9;
+}
+
+message BotEventBatch {
+  uint64 server_tick = 1;
+  uint32 bot_id = 2;
+  repeated BotEvent events = 3;
 }
