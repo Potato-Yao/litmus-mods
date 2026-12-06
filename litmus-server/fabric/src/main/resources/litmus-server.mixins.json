@@ -3,7 +3,9 @@
   "minVersion": "0.8",
   "package": "dev.litmus.server.fabric.mixin",
   "compatibilityLevel": "JAVA_17",
-  "server": [],
+  "server": [
+    "ServerLevelDeltaMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   }
