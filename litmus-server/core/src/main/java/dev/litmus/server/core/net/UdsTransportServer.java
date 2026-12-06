@@ -1,211 +1,374 @@
 package dev.litmus.server.core.net;
 
+import dev.litmus.server.core.LitmusServerConfig;
+import dev.litmus.server.core.protocol.Frame;
+import dev.litmus.server.core.protocol.FrameCodec;
+import dev.litmus.server.core.protocol.ProtocolException;
+import dev.litmus.server.core.session.ClientSession;
+import dev.litmus.server.core.session.FrameSink;
+import dev.litmus.server.core.session.SessionManager;
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.PooledByteBufAllocator;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOption;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.WriteBufferWaterMark;
+import io.netty.channel.epoll.Epoll;
+import io.netty.channel.epoll.EpollEventLoopGroup;
+import io.netty.channel.epoll.EpollServerDomainSocketChannel;
+import io.netty.channel.unix.DomainSocketAddress;
+import io.netty.channel.unix.DomainSocketChannel;
+import io.netty.handler.codec.ByteToMessageDecoder;
+import io.netty.handler.codec.MessageToByteEncoder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
-import java.nio.channels.Channels;
+import java.nio.ByteBuffer;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.util.Objects;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.function.Consumer;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Unix domain socket transport for litmus-server, used for same-host engine traffic
- * where the socket filesystem permissions are the first line of defence.
- *
- * <p>A leftover socket file from an unclean shutdown is removed, but only after
- * confirming that no process is still accepting on it. The socket is created with
- * owner-only permissions when the filesystem supports POSIX attributes.</p>
+ * High-performance Unix Domain Socket (UDS) server using Netty Epoll on Linux,
+ * with a Java 17 {@link StandardProtocolFamily#UNIX} fallback for non-Epoll environments.
  */
-public final class UdsTransportServer implements TransportServer {
-    private static final Logger LOG = LoggerFactory.getLogger(UdsTransportServer.class);
-    private static final int BACKLOG = 64;
-    private static final long JOIN_MILLIS = 1000L;
+public final class UdsTransportServer implements AutoCloseable {
+    private static final Logger LOGGER = LoggerFactory.getLogger(UdsTransportServer.class);
+    private static final WriteBufferWaterMark WATER_MARK = new WriteBufferWaterMark(64 * 1024, 512 * 1024);
 
-    private final Path socketPath;
-    private final Consumer<Connection> handler;
-    private final ExecutorService workers = Executors.newCachedThreadPool(runnable -> {
-        Thread thread = new Thread(runnable, "litmus-uds-worker");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final LitmusServerConfig config;
+    private final SessionManager sessionManager;
+    private final ScheduledExecutorService authTimeoutScheduler;
+    private final AtomicBoolean running = new AtomicBoolean(false);
 
-    private volatile ServerSocketChannel channel;
-    private volatile Thread acceptThread;
+    // Netty Epoll backend
+    private EventLoopGroup bossGroup;
+    private EventLoopGroup workerGroup;
+    private Channel serverChannel;
 
-    /**
-     * @param socketPath filesystem path of the unix socket; parent directories are created.
-     * @param handler    invoked once per accepted connection on a worker thread.
-     */
-    public UdsTransportServer(Path socketPath, Consumer<Connection> handler) {
-        this.socketPath = Objects.requireNonNull(socketPath, "socketPath").toAbsolutePath().normalize();
-        this.handler = Objects.requireNonNull(handler, "handler");
+    // NIO fallback backend
+    private ServerSocketChannel nioServerChannel;
+    private ExecutorService nioExecutor;
+
+    public UdsTransportServer(LitmusServerConfig config, SessionManager sessionManager) {
+        this.config = config;
+        this.sessionManager = sessionManager;
+        this.authTimeoutScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "litmus-auth-timeout");
+            t.setDaemon(true);
+            return t;
+        });
     }
 
-    /**
-     * @return the filesystem path this transport binds to.
-     */
-    public Path socketPath() {
-        return socketPath;
-    }
-
-    @Override
     public void start() throws IOException {
-        if (channel != null) {
-            throw new IllegalStateException("transport already started");
+        if (!running.compareAndSet(false, true)) {
+            return;
         }
-        Path parent = socketPath.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
+        Path socketPath = config.socketPath();
+        if (socketPath.getParent() != null) {
+            Files.createDirectories(socketPath.getParent());
         }
-        clearStaleSocket();
+        Files.deleteIfExists(socketPath);
 
-        UnixDomainSocketAddress address;
-        try {
-            address = UnixDomainSocketAddress.of(socketPath);
-        } catch (IllegalArgumentException e) {
-            throw new IOException("invalid unix socket path: " + socketPath, e);
+        if (Epoll.isAvailable()) {
+            startNettyEpoll(socketPath);
+        } else {
+            startNioUnixFallback(socketPath);
         }
-
-        ServerSocketChannel bound = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
-        try {
-            bound.bind(address, BACKLOG);
-        } catch (IOException e) {
-            bound.close();
-            throw e;
-        }
-        restrictPermissions();
-        channel = bound;
-
-        Thread thread = new Thread(this::acceptLoop, "litmus-uds-accept");
-        thread.setDaemon(true);
-        acceptThread = thread;
-        thread.start();
-        LOG.info("uds transport listening on {}", describe());
+        applyOwnerOnlyPermissions(socketPath);
+        LOGGER.info("Litmus UDS server listening on {}", socketPath);
     }
 
-    @Override
-    public String describe() {
-        return "uds://" + socketPath;
+    private void startNettyEpoll(Path socketPath) throws IOException {
+        bossGroup = new EpollEventLoopGroup(1);
+        workerGroup = new EpollEventLoopGroup(2);
+        try {
+            ServerBootstrap bootstrap = new ServerBootstrap()
+                    .group(bossGroup, workerGroup)
+                    .channel(EpollServerDomainSocketChannel.class)
+                    .option(ChannelOption.SO_BACKLOG, 64)
+                    .option(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
+                    .childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
+                    .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, WATER_MARK)
+                    .childHandler(new ChannelInitializer<DomainSocketChannel>() {
+                        @Override
+                        protected void initChannel(DomainSocketChannel ch) {
+                            NettyFrameSink sink = new NettyFrameSink(ch);
+                            ClientSession session = sessionManager.openSession(sink);
+                            scheduleAuthTimeout(session);
+                            ch.pipeline()
+                                    .addLast("frameDecoder", new NettyFrameDecoder())
+                                    .addLast("frameEncoder", new NettyFrameEncoder())
+                                    .addLast("sessionHandler", new NettySessionHandler(session));
+                        }
+                    });
+            serverChannel = bootstrap.bind(new DomainSocketAddress(socketPath.toFile())).syncUninterruptibly().channel();
+        } catch (Exception e) {
+            bossGroup.shutdownGracefully();
+            workerGroup.shutdownGracefully();
+            throw new IOException("Failed to bind Netty Epoll UDS at " + socketPath, e);
+        }
+    }
+
+    private void startNioUnixFallback(Path socketPath) throws IOException {
+        nioServerChannel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+        nioServerChannel.bind(UnixDomainSocketAddress.of(socketPath), 64);
+        nioExecutor = Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "litmus-uds-nio");
+            t.setDaemon(true);
+            return t;
+        });
+        nioExecutor.submit(() -> {
+            while (running.get() && nioServerChannel.isOpen()) {
+                try {
+                    SocketChannel client = nioServerChannel.accept();
+                    NioFrameSink sink = new NioFrameSink(client);
+                    ClientSession session = sessionManager.openSession(sink);
+                    scheduleAuthTimeout(session);
+                    nioExecutor.submit(() -> runNioClientLoop(client, session));
+                } catch (IOException e) {
+                    if (running.get()) {
+                        LOGGER.warn("UDS accept error", e);
+                    }
+                }
+            }
+        });
+    }
+
+    private void runNioClientLoop(SocketChannel client, ClientSession session) {
+        ByteBuf accumulator = Unpooled.buffer(8192);
+        ByteBuffer readBuf = ByteBuffer.allocate(8192);
+        try {
+            while (running.get() && client.isOpen()) {
+                readBuf.clear();
+                int n = client.read(readBuf);
+                if (n < 0) {
+                    break;
+                }
+                if (n == 0) {
+                    continue;
+                }
+                readBuf.flip();
+                accumulator.writeBytes(readBuf);
+                while (true) {
+                    Frame frame = FrameCodec.decode(accumulator);
+                    if (frame == null) {
+                        break;
+                    }
+                    sessionManager.onFrameReceived(session, frame);
+                }
+                accumulator.discardSomeReadBytes();
+            }
+        } catch (ProtocolException e) {
+            SessionManager.sendError(session, 0L, e.errorCode(), e.getMessage());
+        } catch (IOException ignored) {
+            // Client disconnected
+        } finally {
+            accumulator.release();
+            sessionManager.closeSession(session);
+        }
+    }
+
+    private void scheduleAuthTimeout(ClientSession session) {
+        authTimeoutScheduler.schedule(() -> {
+            if (session.isOpen() && !session.isAuthenticated()) {
+                SessionManager.sendError(session, 0L, 408, "Authentication timeout");
+                sessionManager.closeSession(session);
+            }
+        }, config.authTimeoutMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    private static void applyOwnerOnlyPermissions(Path socketPath) {
+        try {
+            Set<PosixFilePermission> perms = EnumSet.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE);
+            Files.setPosixFilePermissions(socketPath, perms);
+        } catch (UnsupportedOperationException | IOException e) {
+            LOGGER.debug("Could not set 0600 permissions on {}: {}", socketPath, e.getMessage());
+        }
     }
 
     @Override
     public void close() {
-        ServerSocketChannel bound = channel;
-        channel = null;
-        boolean owned = bound != null;
-        if (bound != null) {
+        if (!running.compareAndSet(true, false)) {
+            return;
+        }
+        sessionManager.broadcastShutdown("Server stopping");
+        authTimeoutScheduler.shutdownNow();
+
+        if (serverChannel != null) {
+            serverChannel.close().syncUninterruptibly();
+        }
+        if (bossGroup != null) {
+            bossGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS);
+        }
+        if (workerGroup != null) {
+            workerGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS);
+        }
+        if (nioServerChannel != null) {
             try {
-                bound.close();
+                nioServerChannel.close();
             } catch (IOException ignored) {
-                // Closing a listener is best effort.
             }
         }
-        Thread thread = acceptThread;
-        acceptThread = null;
-        if (thread != null && thread != Thread.currentThread()) {
-            try {
-                thread.join(JOIN_MILLIS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        workers.shutdownNow();
-        if (!owned) {
-            // Never bound, so the socket file (if any) belongs to another process.
-            return;
+        if (nioExecutor != null) {
+            nioExecutor.shutdownNow();
         }
         try {
-            Files.deleteIfExists(socketPath);
-        } catch (IOException e) {
-            LOG.debug("could not remove socket file {}: {}", socketPath, e.toString());
+            Files.deleteIfExists(config.socketPath());
+        } catch (IOException ignored) {
         }
     }
 
-    private void acceptLoop() {
-        while (true) {
-            ServerSocketChannel bound = channel;
-            if (bound == null || !bound.isOpen()) {
-                return;
+    // ---- Netty Pipeline Components ----
+
+    private static final class NettyFrameDecoder extends ByteToMessageDecoder {
+        @Override
+        protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+            Frame frame = FrameCodec.decode(in);
+            if (frame != null) {
+                out.add(frame);
             }
-            SocketChannel client;
-            try {
-                client = bound.accept();
-            } catch (IOException e) {
-                if (!bound.isOpen()) {
-                    return;
+        }
+    }
+
+    private record OutboundFrame(Frame frame, boolean allowCompression) {}
+
+    private static final class NettyFrameEncoder extends MessageToByteEncoder<OutboundFrame> {
+        @Override
+        protected void encode(ChannelHandlerContext ctx, OutboundFrame msg, ByteBuf out) {
+            FrameCodec.encode(msg.frame(), out, msg.allowCompression());
+        }
+    }
+
+    private final class NettySessionHandler extends ChannelInboundHandlerAdapter {
+        private final ClientSession session;
+
+        NettySessionHandler(ClientSession session) {
+            this.session = session;
+        }
+
+        @Override
+        public void channelRead(ChannelHandlerContext ctx, Object msg) {
+            if (msg instanceof Frame frame) {
+                sessionManager.onFrameReceived(session, frame);
+            }
+        }
+
+        @Override
+        public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+            session.onWritabilityChanged();
+            ctx.fireChannelWritabilityChanged();
+        }
+
+        @Override
+        public void channelInactive(ChannelHandlerContext ctx) {
+            sessionManager.closeSession(session);
+        }
+
+        @Override
+        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+            if (cause instanceof ProtocolException pe) {
+                SessionManager.sendError(session, 0L, pe.errorCode(), pe.getMessage());
+            } else {
+                LOGGER.debug("Netty session error on {}: {}", session.sessionId(), cause.getMessage());
+            }
+            sessionManager.closeSession(session);
+        }
+    }
+
+    private static final class NettyFrameSink implements FrameSink {
+        private final Channel channel;
+
+        NettyFrameSink(Channel channel) {
+            this.channel = channel;
+        }
+
+        @Override
+        public boolean isOpen() {
+            return channel.isOpen();
+        }
+
+        @Override
+        public boolean isWritable() {
+            return channel.isWritable();
+        }
+
+        @Override
+        public void writeAndFlush(Frame frame, boolean allowCompression) {
+            if (channel.isActive()) {
+                channel.writeAndFlush(new OutboundFrame(frame, allowCompression))
+                        .addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+            }
+        }
+
+        @Override
+        public void close() {
+            if (channel.isOpen()) {
+                channel.close();
+            }
+        }
+    }
+
+    private static final class NioFrameSink implements FrameSink {
+        private final SocketChannel channel;
+        private final Object writeLock = new Object();
+
+        NioFrameSink(SocketChannel channel) {
+            this.channel = channel;
+        }
+
+        @Override
+        public boolean isOpen() {
+            return channel.isOpen();
+        }
+
+        @Override
+        public boolean isWritable() {
+            return channel.isOpen();
+        }
+
+        @Override
+        public void writeAndFlush(Frame frame, boolean allowCompression) {
+            byte[] bytes = FrameCodec.encodeToBytes(frame, allowCompression);
+            ByteBuffer buf = ByteBuffer.wrap(bytes);
+            synchronized (writeLock) {
+                try {
+                    while (buf.hasRemaining() && channel.isOpen()) {
+                        channel.write(buf);
+                    }
+                } catch (IOException ignored) {
+                    close();
                 }
-                LOG.warn("uds accept failed: {}", e.toString());
-                continue;
             }
-            if (client == null) {
-                continue;
+        }
+
+        @Override
+        public void close() {
+            try {
+                channel.close();
+            } catch (IOException ignored) {
             }
-            submit(client);
-        }
-    }
-
-    private void submit(SocketChannel client) {
-        Connection connection = new StreamConnection(
-                Channels.newInputStream(client),
-                Channels.newOutputStream(client),
-                client,
-                "uds:" + socketPath);
-        try {
-            workers.execute(() -> invoke(connection));
-        } catch (RejectedExecutionException e) {
-            LOG.warn("uds connection rejected, transport is shutting down");
-            connection.close();
-        }
-    }
-
-    private void invoke(Connection connection) {
-        try {
-            handler.accept(connection);
-        } catch (RuntimeException e) {
-            LOG.warn("uds connection handler failed: {}", e.toString());
-            connection.close();
-        }
-    }
-
-    /**
-     * Remove a socket file left behind by a previous process, unless it is still served.
-     */
-    private void clearStaleSocket() throws IOException {
-        if (!Files.exists(socketPath, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        if (isServed(socketPath)) {
-            throw new IOException("unix socket is already in use by another process: " + socketPath);
-        }
-        Files.delete(socketPath);
-        LOG.info("removed stale unix socket {}", socketPath);
-    }
-
-    private static boolean isServed(Path path) {
-        try (SocketChannel probe = SocketChannel.open(StandardProtocolFamily.UNIX)) {
-            probe.connect(UnixDomainSocketAddress.of(path));
-            return true;
-        } catch (IOException | IllegalArgumentException e) {
-            return false;
-        }
-    }
-
-    private void restrictPermissions() {
-        try {
-            Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException | IOException e) {
-            LOG.debug("could not restrict permissions on {}: {}", socketPath, e.toString());
         }
     }
 }
