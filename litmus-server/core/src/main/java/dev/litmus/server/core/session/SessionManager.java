@@ -5,6 +5,7 @@ import dev.litmus.server.core.LitmusServerConfig;
 import dev.litmus.server.core.auth.AuthPolicy;
 import dev.litmus.server.core.protocol.Frame;
 import dev.litmus.server.core.protocol.MessageType;
+import dev.litmus.server.core.shm.ShmSectionRing;
 import dev.litmus.server.core.spi.BotManager;
 import dev.litmus.server.core.spi.ChunkSectionKey;
 import dev.litmus.server.core.spi.ServerAdapter;
@@ -27,6 +28,8 @@ import dev.litmus.server.protocol.v1.PaletteSync;
 import dev.litmus.server.protocol.v1.ServerShutdown;
 import dev.litmus.server.protocol.v1.SetObservationProfileRequest;
 import dev.litmus.server.protocol.v1.SetObservationProfileResponse;
+import dev.litmus.server.protocol.v1.ShmSectionBatch;
+import dev.litmus.server.protocol.v1.ShmSectionEntry;
 import dev.litmus.server.protocol.v1.TickControlRequest;
 import dev.litmus.server.protocol.v1.TickControlResponse;
 import org.slf4j.Logger;
@@ -50,6 +53,8 @@ public final class SessionManager {
     private final AuthPolicy authPolicy;
     private final ServerAdapter serverAdapter;
     private final BotManager botManager;
+    private final ShmSectionRing shmRing;
+    private final ConcurrentHashMap<String, Integer> dimensionIds = new ConcurrentHashMap<>();
 
     private final AtomicLong nextSessionId = new AtomicLong(1);
     private final ConcurrentHashMap<Long, ClientSession> sessions = new ConcurrentHashMap<>();
@@ -60,10 +65,20 @@ public final class SessionManager {
             AuthPolicy authPolicy,
             ServerAdapter serverAdapter,
             BotManager botManager) {
+        this(config, authPolicy, serverAdapter, botManager, null);
+    }
+
+    public SessionManager(
+            LitmusServerConfig config,
+            AuthPolicy authPolicy,
+            ServerAdapter serverAdapter,
+            BotManager botManager,
+            ShmSectionRing shmRing) {
         this.config = config;
         this.authPolicy = authPolicy;
         this.serverAdapter = serverAdapter;
         this.botManager = botManager;
+        this.shmRing = shmRing;
     }
 
     public ClientSession openSession(FrameSink sink) {
@@ -115,21 +130,31 @@ public final class SessionManager {
                 closeSession(session);
                 return;
             }
-            if (!session.markAuthenticated(req.getSupportsLz4(), req.getClientName())) {
+            boolean useShm = req.getSupportsShm() && shmRing != null;
+            if (!session.markAuthenticated(req.getSupportsLz4(), useShm, req.getClientName())) {
                 sendError(session, frame.seqId(), 409, "Duplicate authentication");
                 return;
             }
 
             PaletteSync palette = serverAdapter.paletteSync();
-            AuthResponse authOk = AuthResponse.newBuilder()
+            if (shmRing != null) {
+                shmRing.setPaletteHash(palette.getPaletteHash());
+            }
+            List<String> dims = serverAdapter.dimensionIds();
+            for (int i = 0; i < dims.size(); i++) {
+                dimensionIds.putIfAbsent(dims.get(i), i);
+            }
+            AuthResponse.Builder authOkBuilder = AuthResponse.newBuilder()
                     .setServerVersion(serverAdapter.serverVersion())
                     .setMcVersion(serverAdapter.mcVersion())
                     .setTpsTarget(serverAdapter.targetTps())
-                    .addAllDimensions(serverAdapter.dimensionIds())
-                    .setPaletteHash(palette.getPaletteHash())
-                    .build();
+                    .addAllDimensions(dims)
+                    .setPaletteHash(palette.getPaletteHash());
+            if (useShm) {
+                authOkBuilder.setShmArena(shmRing.arenaInfo());
+            }
 
-            session.sendReliable(Frame.response(MessageType.AUTH_OK, frame.seqId(), authOk.toByteArray()));
+            session.sendReliable(Frame.response(MessageType.AUTH_OK, frame.seqId(), authOkBuilder.build().toByteArray()));
             session.sendReliable(Frame.push(MessageType.PALETTE_SYNC, 0L, palette.toByteArray()));
         } catch (InvalidProtocolBufferException e) {
             sendError(session, frame.seqId(), 400, "Malformed AuthRequest");
@@ -236,8 +261,9 @@ public final class SessionManager {
                 session.sendReliable(Frame.push(MessageType.BLOCK_DELTA_BATCH, serverTick, deltas.toByteArray()));
             }
 
-            // 3. Lazy deduplicated chunk section streaming (bounded per tick)
+            // 3. Lazy deduplicated chunk section streaming (bounded per tick for non-empty sections)
             int extracted = 0;
+            boolean useShm = session.supportsShm() && shmRing != null;
             for (ObservationProfile profile : subs.values()) {
                 if (extracted >= config.maxChunkExtractionsPerTick()) {
                     break;
@@ -246,16 +272,44 @@ public final class SessionManager {
                     continue;
                 }
                 List<ChunkSectionKey> visible = botManager.visibleChunkSections(profile.getBotId(), profile.getChunkRadius());
-                for (ChunkSectionKey key : visible) {
-                    if (extracted >= config.maxChunkExtractionsPerTick()) {
-                        break;
+                if (useShm) {
+                    ShmSectionBatch.Builder shmBatch = ShmSectionBatch.newBuilder()
+                            .setServerTick(serverTick)
+                            .setBotId(profile.getBotId());
+                    for (ChunkSectionKey key : visible) {
+                        if (extracted >= config.maxChunkExtractionsPerTick()) {
+                            break;
+                        }
+                        if (session.markChunkSectionSent(key)) {
+                            int dimId = dimensionIds.computeIfAbsent(key.dimension(), d -> dimensionIds.size());
+                            ShmSectionEntry entry = botManager.publishChunkSectionToShm(
+                                    shmRing, dimId, key, profile.getIncludeLight());
+                            if (entry != null) {
+                                shmBatch.addSections(entry);
+                                if ((entry.getFlags() & ShmSectionRing.FLAG_EMPTY) == 0) {
+                                    extracted++;
+                                }
+                            }
+                        }
                     }
-                    if (session.markChunkSectionSent(key)) {
-                        ChunkSectionData data = botManager.extractChunkSection(
-                                key, profile.getIncludeLight(), profile.getSemanticMaskOnly());
-                        if (data != null) {
-                            session.sendReliable(Frame.push(MessageType.CHUNK_SECTION_DATA, serverTick, data.toByteArray()));
-                            extracted++;
+                    if (shmBatch.getSectionsCount() > 0) {
+                        session.sendReliable(Frame.push(
+                                MessageType.SHM_SECTION_BATCH, serverTick, shmBatch.build().toByteArray()));
+                    }
+                } else {
+                    for (ChunkSectionKey key : visible) {
+                        if (extracted >= config.maxChunkExtractionsPerTick()) {
+                            break;
+                        }
+                        if (session.markChunkSectionSent(key)) {
+                            ChunkSectionData data = botManager.extractChunkSection(
+                                    key, profile.getIncludeLight(), profile.getSemanticMaskOnly());
+                            if (data != null) {
+                                session.sendReliable(Frame.push(MessageType.CHUNK_SECTION_DATA, serverTick, data.toByteArray()));
+                                if (!data.getIsEmpty()) {
+                                    extracted++;
+                                }
+                            }
                         }
                     }
                 }
@@ -288,6 +342,15 @@ public final class SessionManager {
             for (EntitySnapshotBatch batch : entityBatches) {
                 session.sendReliable(Frame.push(MessageType.ENTITY_SNAPSHOT, serverTick, batch.toByteArray()));
             }
+        }
+    }
+
+    /**
+     * Evicts chunk section deduplication state when a chunk unloads so reloaded chunks are re-sent.
+     */
+    public void onChunkUnloaded(String dimension, int chunkX, int chunkZ) {
+        for (ClientSession session : sessions.values()) {
+            session.evictChunk(dimension, chunkX, chunkZ);
         }
     }
 

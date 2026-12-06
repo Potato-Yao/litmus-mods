@@ -21,6 +21,7 @@ public final class ClientSession {
 
     private final AtomicBoolean authenticated = new AtomicBoolean(false);
     private volatile boolean supportsLz4;
+    private volatile boolean supportsShm;
     private volatile String clientName = "";
 
     private final ConcurrentHashMap<Integer, ObservationProfile> subscriptions = new ConcurrentHashMap<>();
@@ -44,13 +45,22 @@ public final class ClientSession {
     }
 
     public boolean markAuthenticated(boolean supportsLz4, String clientName) {
+        return markAuthenticated(supportsLz4, false, clientName);
+    }
+
+    public boolean markAuthenticated(boolean supportsLz4, boolean supportsShm, String clientName) {
         this.supportsLz4 = supportsLz4;
+        this.supportsShm = supportsShm;
         this.clientName = clientName != null ? clientName : "";
         return authenticated.compareAndSet(false, true);
     }
 
     public boolean supportsLz4() {
         return supportsLz4;
+    }
+
+    public boolean supportsShm() {
+        return supportsShm;
     }
 
     public String clientName() {
@@ -82,6 +92,14 @@ public final class ClientSession {
 
     public boolean markChunkSectionSent(ChunkSectionKey key) {
         return sentChunkSections.add(key);
+    }
+
+    public void evictChunk(String dimension, int chunkX, int chunkZ) {
+        if (sentChunkSections.isEmpty()) {
+            return;
+        }
+        sentChunkSections.removeIf(k ->
+                k.chunkX() == chunkX && k.chunkZ() == chunkZ && k.dimension().equals(dimension));
     }
 
     public long lastInventoryHash(int botId) {

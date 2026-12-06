@@ -1,5 +1,6 @@
 package dev.litmus.server.core.spi;
 
+import dev.litmus.server.core.shm.ShmSectionRing;
 import dev.litmus.server.protocol.v1.BlockDeltaBatch;
 import dev.litmus.server.protocol.v1.BotActionFrame;
 import dev.litmus.server.protocol.v1.BotDespawnRequest;
@@ -12,6 +13,7 @@ import dev.litmus.server.protocol.v1.BotTickState;
 import dev.litmus.server.protocol.v1.ChunkSectionData;
 import dev.litmus.server.protocol.v1.EntitySnapshotBatch;
 import dev.litmus.server.protocol.v1.ObservationProfile;
+import dev.litmus.server.protocol.v1.ShmSectionEntry;
 
 import java.util.List;
 import java.util.Map;
@@ -47,6 +49,19 @@ public interface BotManager {
             ChunkSectionKey key,
             boolean includeLight,
             boolean semanticMaskOnly);
+
+    /**
+     * Publishes a loaded chunk section into {@code ring} (or returns an {@code EMPTY} descriptor
+     * without consuming a ring slot when the section contains only air). Returns {@code null} if
+     * the chunk/section is not loaded.
+     */
+    default ShmSectionEntry publishChunkSectionToShm(
+            ShmSectionRing ring,
+            int dimId,
+            ChunkSectionKey key,
+            boolean includeLight) {
+        return null;
+    }
 
     List<BlockDeltaBatch> drainBlockDeltas(long serverTick);
 
