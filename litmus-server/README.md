@@ -109,8 +109,10 @@ Every message is one frame:
 | `0x1A` | client → server | `GetFakePlayerEquipmentRequest{name}` |
 | `0x1B` | server → client | `GetFakePlayerEquipmentResponse{ok, equipment, error, message}` |
 
-The schema lives in
-[`core/src/main/proto/litmus/server/v1/server.proto`](core/src/main/proto/litmus/server/v1/server.proto).
+The schema lives in the standalone `litmus-proto` repository
+(`litmus/server/v1/server.proto`), resolved from `LITMUS_PROTO_DIR` /
+`-PlitmusProtoDir`, `litmus-server/proto` (if mounted as a submodule), or the
+sibling `../litmus-proto` checkout.
 
 `SpawnFakePlayerRequest` fields: `name`, `x`, `y`, `z`, `yaw`, `pitch`, `dimension`
 (default `minecraft:overworld`), `game_mode` (`survival`/`creative`/`adventure`/

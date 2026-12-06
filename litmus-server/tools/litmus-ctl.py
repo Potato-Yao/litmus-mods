@@ -47,13 +47,33 @@ MSG_ENTITY_SNAPSHOT = 0x0034
 MSG_BOT_EVENT_BATCH = 0x0035
 
 
+def resolve_proto_root() -> Path:
+    """Locates the litmus-proto root directory."""
+    explicit = os.environ.get("LITMUS_PROTO_DIR", "").strip()
+    if explicit:
+        candidates = [Path(explicit).expanduser().resolve()]
+    else:
+        repo_root = Path(__file__).resolve().parents[2]
+        candidates = [
+            repo_root / "litmus-server" / "proto",
+            repo_root.parent / "litmus-proto",
+        ]
+
+    for candidate in candidates:
+        if (candidate / "litmus" / "server" / "v1" / "server.proto").is_file():
+            return candidate
+
+    checked = ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(
+        f"Could not find litmus/server/v1/server.proto. Checked: {checked}. "
+        "Clone litmus-proto next to mods, mount it at litmus-server/proto, or set LITMUS_PROTO_DIR."
+    )
+
+
 def load_proto_module():
     """Compiles server.proto into a temp cache if needed and returns server_pb2."""
-    repo_root = Path(__file__).resolve().parents[2]
-    proto_root = repo_root / "litmus-server" / "core" / "src" / "main" / "proto"
+    proto_root = resolve_proto_root()
     proto_file = proto_root / "litmus" / "server" / "v1" / "server.proto"
-    if not proto_file.exists():
-        raise FileNotFoundError(f"Could not find proto schema at {proto_file}")
 
     out_dir = Path(tempfile.gettempdir()) / "litmus_ctl_proto"
     pb_file = out_dir / "litmus" / "server" / "v1" / "server_pb2.py"
