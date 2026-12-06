@@ -1,6 +1,7 @@
 package dev.litmus.server.fabric.adapter;
 
 import com.google.protobuf.ByteString;
+import dev.litmus.server.core.shm.ShmSectionRing;
 import dev.litmus.server.core.spi.ChunkSectionKey;
 import dev.litmus.server.core.spi.SemanticFlags;
 import dev.litmus.server.protocol.v1.BlockDelta;
@@ -11,6 +12,7 @@ import dev.litmus.server.protocol.v1.EntityState;
 import dev.litmus.server.protocol.v1.ObservationProfile;
 import dev.litmus.server.protocol.v1.PaletteEntry;
 import dev.litmus.server.protocol.v1.PaletteSync;
+import dev.litmus.server.protocol.v1.ShmSectionEntry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -49,14 +51,48 @@ public final class WorldDeltaCollector {
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Set<Integer>> previousEntityIdsByDim =
             new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, int[][]> spiralOffsetsByRadius =
+            new ConcurrentHashMap<>();
+
+    // Server-main-thread scratch buffers to avoid per-section allocations
+    private final byte[] shmMasksScratch = new byte[ShmSectionRing.MASK_PLANE_BYTES];
+    private final byte[] shmStateIdsScratch = new byte[ShmSectionRing.STATE_ID_PLANE_BYTES];
+    private final byte[] udsFullScratch = new byte[SECTION_BLOCKS * 4];
+    private final byte[] udsMaskScratch = new byte[SECTION_BLOCKS];
 
     private volatile PaletteSync cachedPalette;
+    private volatile byte[] semanticMaskByStateId;
+
+    private byte[] semanticMaskTable() {
+        byte[] existing = semanticMaskByStateId;
+        if (existing != null) {
+            return existing;
+        }
+        int size = Block.BLOCK_STATE_REGISTRY.size();
+        byte[] table = new byte[size];
+        for (BlockState state : Block.BLOCK_STATE_REGISTRY) {
+            int id = Block.getId(state);
+            if (id >= 0 && id < size) {
+                table[id] = (byte) computeSemanticMask(state);
+            }
+        }
+        semanticMaskByStateId = table;
+        return table;
+    }
+
+    private int semanticMaskForState(BlockState state, int stateId, byte[] table) {
+        if (stateId >= 0 && stateId < table.length) {
+            return table[stateId] & 0xFF;
+        }
+        return computeSemanticMask(state);
+    }
 
     public PaletteSync paletteSync() {
         PaletteSync existing = cachedPalette;
         if (existing != null) {
             return existing;
         }
+        byte[] table = new byte[Block.BLOCK_STATE_REGISTRY.size()];
         PaletteSync.Builder builder = PaletteSync.newBuilder();
         long hash = 0xcbf29ce484222325L;
         for (BlockState state : Block.BLOCK_STATE_REGISTRY) {
@@ -64,6 +100,9 @@ public final class WorldDeltaCollector {
             ResourceLocation key = BuiltInRegistries.BLOCK.getKey(state.getBlock());
             String name = key != null ? key.toString() : "minecraft:air";
             int mask = computeSemanticMask(state);
+            if (stateId >= 0 && stateId < table.length) {
+                table[stateId] = (byte) mask;
+            }
 
             builder.addEntries(PaletteEntry.newBuilder()
                     .setStateId(stateId)
@@ -77,6 +116,7 @@ public final class WorldDeltaCollector {
             hash *= 0x100000001b3L;
         }
         builder.setPaletteHash(hash);
+        semanticMaskByStateId = table;
         cachedPalette = builder.build();
         return cachedPalette;
     }
@@ -114,12 +154,14 @@ public final class WorldDeltaCollector {
         String dim = level.dimension().location().toString();
         ConcurrentLinkedQueue<BlockDelta> queue =
                 pendingDeltas.computeIfAbsent(dim, k -> new ConcurrentLinkedQueue<>());
+        int stateId = Block.getId(newState);
+        int mask = semanticMaskForState(newState, stateId, semanticMaskTable());
         queue.add(BlockDelta.newBuilder()
                 .setX(pos.getX())
                 .setY(pos.getY())
                 .setZ(pos.getZ())
-                .setStateId(Block.getId(newState))
-                .setSemanticMask(computeSemanticMask(newState))
+                .setStateId(stateId)
+                .setSemanticMask(mask)
                 .build());
     }
 
@@ -147,6 +189,27 @@ public final class WorldDeltaCollector {
         return batches;
     }
 
+    private int[][] spiralOffsets(int chunkRadius) {
+        return spiralOffsetsByRadius.computeIfAbsent(chunkRadius, r -> {
+            int side = 2 * r + 1;
+            int[][] offsets = new int[side * side][2];
+            int idx = 0;
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    offsets[idx][0] = dx;
+                    offsets[idx][1] = dz;
+                    idx++;
+                }
+            }
+            java.util.Arrays.sort(offsets, (a, b) -> {
+                int da = a[0] * a[0] + a[1] * a[1];
+                int db = b[0] * b[0] + b[1] * b[1];
+                return Integer.compare(da, db);
+            });
+            return offsets;
+        });
+    }
+
     public List<ChunkSectionKey> visibleChunkSections(ServerPlayer player, int chunkRadius) {
         ServerLevel level = player.getLevel();
         String dim = level.dimension().location().toString();
@@ -154,21 +217,130 @@ public final class WorldDeltaCollector {
         int centerChunkZ = SectionPos.blockToSectionCoord(player.getBlockZ());
         int minSectionY = level.getMinSection();
         int maxSectionY = level.getMaxSection();
+        int botSectionY = Math.max(minSectionY, Math.min(maxSectionY - 1,
+                SectionPos.blockToSectionCoord(player.getBlockY())));
 
-        List<ChunkSectionKey> keys = new ArrayList<>();
-        for (int dx = -chunkRadius; dx <= chunkRadius; dx++) {
-            for (int dz = -chunkRadius; dz <= chunkRadius; dz++) {
-                int cx = centerChunkX + dx;
-                int cz = centerChunkZ + dz;
-                if (!level.hasChunk(cx, cz)) {
-                    continue;
-                }
-                for (int sy = minSectionY; sy < maxSectionY; sy++) {
-                    keys.add(new ChunkSectionKey(dim, cx, sy, cz));
-                }
+        int sectionCount = maxSectionY - minSectionY;
+        int[] orderedSectionY = new int[sectionCount];
+        int sIdx = 0;
+        orderedSectionY[sIdx++] = botSectionY;
+        for (int offset = 1; sIdx < sectionCount; offset++) {
+            int up = botSectionY + offset;
+            if (up < maxSectionY) {
+                orderedSectionY[sIdx++] = up;
+            }
+            int down = botSectionY - offset;
+            if (down >= minSectionY) {
+                orderedSectionY[sIdx++] = down;
+            }
+        }
+
+        int[][] offsets = spiralOffsets(chunkRadius);
+        List<ChunkSectionKey> keys = new ArrayList<>(offsets.length * sectionCount);
+        for (int[] off : offsets) {
+            int cx = centerChunkX + off[0];
+            int cz = centerChunkZ + off[1];
+            if (!level.hasChunk(cx, cz)) {
+                continue;
+            }
+            for (int sy : orderedSectionY) {
+                keys.add(new ChunkSectionKey(dim, cx, sy, cz));
             }
         }
         return keys;
+    }
+
+    public ShmSectionEntry publishChunkSectionToShm(
+            ServerLevel level,
+            ShmSectionRing ring,
+            int dimId,
+            ChunkSectionKey key,
+            boolean includeLight) {
+        if (!level.hasChunk(key.chunkX(), key.chunkZ())) {
+            return null;
+        }
+        LevelChunk chunk = level.getChunk(key.chunkX(), key.chunkZ());
+        int sectionIndex = level.getSectionIndexFromSectionY(key.sectionY());
+        if (sectionIndex < 0 || sectionIndex >= chunk.getSections().length) {
+            return null;
+        }
+        LevelChunkSection section = chunk.getSections()[sectionIndex];
+
+        if (section.hasOnlyAir()) {
+            return ShmSectionEntry.newBuilder()
+                    .setDimId(dimId)
+                    .setChunkX(key.chunkX())
+                    .setSectionY(key.sectionY())
+                    .setChunkZ(key.chunkZ())
+                    .setSlotIndex(-1)
+                    .setDataOffset(0L)
+                    .setDataSize(0)
+                    .setGeneration(0L)
+                    .setFlags(ShmSectionRing.FLAG_EMPTY)
+                    .build();
+        }
+
+        byte[] maskTable = semanticMaskTable();
+        int nonEmpty = 0;
+        int idx = 0;
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    BlockState state = section.getBlockState(x, y, z);
+                    int stateId = Block.getId(state);
+                    if (stateId != 0 && !state.isAir()) {
+                        nonEmpty++;
+                    }
+                    shmMasksScratch[idx] = (byte) semanticMaskForState(state, stateId, maskTable);
+                    int idOff = idx << 1;
+                    shmStateIdsScratch[idOff] = (byte) (stateId & 0xFF);
+                    shmStateIdsScratch[idOff + 1] = (byte) ((stateId >>> 8) & 0xFF);
+                    idx++;
+                }
+            }
+        }
+
+        byte[] skyData = null;
+        byte[] blockData = null;
+        int flags = 0;
+        if (includeLight) {
+            SectionPos secPos = SectionPos.of(key.chunkX(), key.sectionY(), key.chunkZ());
+            DataLayer sky = level.getLightEngine().getLayerListener(LightLayer.SKY).getDataLayerData(secPos);
+            DataLayer block = level.getLightEngine().getLayerListener(LightLayer.BLOCK).getDataLayerData(secPos);
+            if (sky != null && sky.getData().length == LIGHT_NIBBLE_BYTES) {
+                skyData = sky.getData();
+            }
+            if (block != null && block.getData().length == LIGHT_NIBBLE_BYTES) {
+                blockData = block.getData();
+            }
+            if (skyData != null || blockData != null) {
+                flags |= ShmSectionRing.FLAG_HAS_LIGHT;
+            }
+        }
+
+        ShmSectionRing.PublishedSlot published = ring.publishSection(
+                dimId,
+                key.chunkX(),
+                key.sectionY(),
+                key.chunkZ(),
+                flags,
+                (short) nonEmpty,
+                shmMasksScratch,
+                shmStateIdsScratch,
+                skyData,
+                blockData);
+
+        return ShmSectionEntry.newBuilder()
+                .setDimId(dimId)
+                .setChunkX(key.chunkX())
+                .setSectionY(key.sectionY())
+                .setChunkZ(key.chunkZ())
+                .setSlotIndex(published.slotIndex())
+                .setDataOffset(published.dataOffset())
+                .setDataSize(published.dataSize())
+                .setGeneration(published.generation())
+                .setFlags(published.flags())
+                .build();
     }
 
     public ChunkSectionData extractChunkSection(
@@ -186,20 +358,27 @@ public final class WorldDeltaCollector {
         }
         LevelChunkSection section = chunk.getSections()[sectionIndex];
 
-        byte[] packed = semanticMaskOnly
-                ? new byte[SECTION_BLOCKS]
-                : new byte[SECTION_BLOCKS * 4];
+        ChunkSectionData.Builder builder = ChunkSectionData.newBuilder()
+                .setDimension(key.dimension())
+                .setChunkX(key.chunkX())
+                .setSectionY(key.sectionY())
+                .setChunkZ(key.chunkZ())
+                .setSemanticMaskOnly(semanticMaskOnly);
 
-        if (!section.hasOnlyAir()) {
+        if (section.hasOnlyAir()) {
+            builder.setIsEmpty(true);
+        } else {
+            byte[] maskTable = semanticMaskTable();
+            byte[] packed = semanticMaskOnly ? udsMaskScratch : udsFullScratch;
             int offset = 0;
             for (int y = 0; y < 16; y++) {
                 for (int z = 0; z < 16; z++) {
                     for (int x = 0; x < 16; x++) {
                         BlockState state = section.getBlockState(x, y, z);
+                        int id = Block.getId(state);
                         if (semanticMaskOnly) {
-                            packed[offset++] = (byte) computeSemanticMask(state);
+                            packed[offset++] = (byte) semanticMaskForState(state, id, maskTable);
                         } else {
-                            int id = Block.getId(state);
                             packed[offset++] = (byte) (id & 0xFF);
                             packed[offset++] = (byte) ((id >>> 8) & 0xFF);
                             packed[offset++] = (byte) ((id >>> 16) & 0xFF);
@@ -208,15 +387,9 @@ public final class WorldDeltaCollector {
                     }
                 }
             }
+            builder.setIsEmpty(false)
+                    .setBlocksPacked(ByteString.copyFrom(packed, 0, offset));
         }
-
-        ChunkSectionData.Builder builder = ChunkSectionData.newBuilder()
-                .setDimension(key.dimension())
-                .setChunkX(key.chunkX())
-                .setSectionY(key.sectionY())
-                .setChunkZ(key.chunkZ())
-                .setSemanticMaskOnly(semanticMaskOnly)
-                .setBlocksPacked(ByteString.copyFrom(packed));
 
         if (includeLight) {
             SectionPos secPos = SectionPos.of(key.chunkX(), key.sectionY(), key.chunkZ());

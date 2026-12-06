@@ -1,5 +1,6 @@
 package dev.litmus.server.fabric.adapter;
 
+import dev.litmus.server.core.shm.ShmSectionRing;
 import dev.litmus.server.core.spi.BotManager;
 import dev.litmus.server.core.spi.ChunkSectionKey;
 import dev.litmus.server.protocol.v1.BlockDeltaBatch;
@@ -19,6 +20,7 @@ import dev.litmus.server.protocol.v1.ClickContainerSlot;
 import dev.litmus.server.protocol.v1.DiscreteAction;
 import dev.litmus.server.protocol.v1.EntitySnapshotBatch;
 import dev.litmus.server.protocol.v1.ObservationProfile;
+import dev.litmus.server.protocol.v1.ShmSectionEntry;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
@@ -299,6 +301,23 @@ public final class CarpetBotAdapter implements BotManager {
             return null;
         }
         return worldDeltaCollector.extractChunkSection(level, key, includeLight, semanticMaskOnly);
+    }
+
+    @Override
+    public ShmSectionEntry publishChunkSectionToShm(
+            ShmSectionRing ring,
+            int dimId,
+            ChunkSectionKey key,
+            boolean includeLight) {
+        ResourceLocation dimLoc = ResourceLocation.tryParse(key.dimension());
+        if (dimLoc == null) {
+            return null;
+        }
+        ServerLevel level = server.getLevel(ResourceKey.create(Registries.DIMENSION, dimLoc));
+        if (level == null) {
+            return null;
+        }
+        return worldDeltaCollector.publishChunkSectionToShm(level, ring, dimId, key, includeLight);
     }
 
     @Override
