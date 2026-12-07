@@ -18,7 +18,7 @@ public record LitmusServerConfig(
         int shmSlotCount) {
 
     public static final int DEFAULT_MAX_COMMANDS_PER_TICK = 256;
-    public static final int DEFAULT_MAX_CHUNK_EXTRACTIONS_PER_TICK = 64;
+    public static final int DEFAULT_MAX_CHUNK_EXTRACTIONS_PER_TICK = 256;
     public static final int DEFAULT_MAX_PENDING_OUTBOUND_FRAMES = 512;
     public static final long DEFAULT_AUTH_TIMEOUT_MILLIS = 5_000L;
     public static final int DEFAULT_SHM_SLOT_COUNT = 16_384; // 256 MB data ring
