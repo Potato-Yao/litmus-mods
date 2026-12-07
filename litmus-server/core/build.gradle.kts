@@ -29,7 +29,7 @@ val protoCandidates = buildList {
     if (explicitProtoDir != null) {
         add(file(explicitProtoDir))
     } else {
-        add(rootProject.file("litmus-server/proto"))
+        add(rootProject.file("proto"))
         add(rootProject.file("../litmus-proto"))
     }
 }
@@ -39,7 +39,7 @@ val litmusProtoDir = protoCandidates.firstOrNull {
 } ?: throw GradleException(
     "Could not locate litmus-proto schema (litmus/server/v1/server.proto). " +
         "Checked: ${protoCandidates.joinToString { it.absolutePath }}. " +
-        "Clone litmus-proto next to mods, mount it at litmus-server/proto, or set -PlitmusProtoDir / LITMUS_PROTO_DIR."
+        "Initialize the proto submodule (git submodule update --init), clone litmus-proto next to mods, or set -PlitmusProtoDir / LITMUS_PROTO_DIR."
 )
 
 sourceSets.main {

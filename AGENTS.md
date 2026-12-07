@@ -36,7 +36,7 @@ mods/
 └── litmus-siege/               # [Planned] Configurable horde director & block-breaking AI (core/ + fabric/)
 ```
 
-> Shared `.proto` schemas live in the standalone `litmus-proto` repository (resolved via `-PlitmusProtoDir` / `LITMUS_PROTO_DIR`, `litmus-server/proto`, or the sibling `../litmus-proto` checkout), so Java, Rust, and Go stay in sync without coupling their Git histories or CI pipelines.
+> Shared `.proto` schemas live in the standalone `litmus-proto` repository (mounted as a Git submodule at `proto/` and resolved via `-PlitmusProtoDir` / `LITMUS_PROTO_DIR`, `proto/`, or the sibling `../litmus-proto` checkout), so Java, Rust, and Go stay in sync without coupling their Git histories or CI pipelines.
 
 ---
 
