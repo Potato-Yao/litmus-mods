@@ -23,7 +23,7 @@ import java.util.Objects;
 /**
  * Shared persistent Structure-of-Arrays (SoA) chunk-section slab in shared memory.
  *
- * <p>Binary layout ({@code LITMUSS2}, version 2, all little-endian, page-aligned planes):
+ * <p>Binary layout ({@code LITMUSS1}, version 1, all little-endian, page-aligned planes):
  * <ul>
  *   <li>{@code [0 .. 4096)}: {@code ArenaHeader} (magic, version, slotCount, strides, offsets,
  *       monotonic {@code write_seq}, {@code palette_hash}, and SoA plane offsets)</li>
@@ -40,8 +40,8 @@ import java.util.Objects;
  * readers never observe a recycled slot mid-frame.
  */
 public final class ShmSectionRing implements Closeable {
-    public static final long MAGIC = 0x325353554D54494CL; // "LITMUSS2" little-endian
-    public static final int VERSION = 2;
+    public static final long MAGIC = 0x315353554D54494CL; // "LITMUSS1" little-endian
+    public static final int VERSION = 1;
     public static final int HEADER_SIZE = 4096;
     public static final int META_STRIDE = 64;
     public static final int SLOT_STRIDE = 16384;
