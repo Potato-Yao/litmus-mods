@@ -59,6 +59,7 @@ public final class SessionManager {
     private final AtomicLong nextSessionId = new AtomicLong(1);
     private final ConcurrentHashMap<Long, ClientSession> sessions = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<InboundCommand> inboundQueue = new ConcurrentLinkedQueue<>();
+    private long lastServerTick = 0L;
 
     public SessionManager(
             LitmusServerConfig config,
@@ -237,8 +238,33 @@ public final class SessionManager {
      * at the end of the Minecraft server tick. Must run on the server main thread.
      */
     public void onServerTickEnd(long serverTick) {
+        this.lastServerTick = serverTick;
+        if (shmRing != null) {
+            shmRing.reclaimRetiredSlots(serverTick);
+        }
+
         List<BotEventBatch> eventBatches = botManager.drainEvents(serverTick);
         List<BlockDeltaBatch> deltaBatches = botManager.drainBlockDeltas(serverTick);
+
+        // Apply block deltas in-place to persistent SHM slots for zero-copy readers
+        if (shmRing != null && !deltaBatches.isEmpty()) {
+            for (BlockDeltaBatch deltas : deltaBatches) {
+                Integer dimId = dimensionIds.get(deltas.getDimension());
+                if (dimId == null) {
+                    continue;
+                }
+                for (int i = 0; i < deltas.getDeltasCount(); i++) {
+                    var delta = deltas.getDeltas(i);
+                    shmRing.patchBlock(
+                            dimId,
+                            delta.getX(),
+                            delta.getY(),
+                            delta.getZ(),
+                            delta.getStateId(),
+                            delta.getSemanticMask());
+                }
+            }
+        }
 
         for (ClientSession session : sessions.values()) {
             if (!session.isOpen() || !session.isAuthenticated()) {
@@ -282,13 +308,30 @@ public final class SessionManager {
                         }
                         if (session.markChunkSectionSent(key)) {
                             int dimId = dimensionIds.computeIfAbsent(key.dimension(), d -> dimensionIds.size());
-                            ShmSectionEntry entry = botManager.publishChunkSectionToShm(
-                                    shmRing, dimId, key, profile.getIncludeLight());
-                            if (entry != null) {
-                                shmBatch.addSections(entry);
-                                if ((entry.getFlags() & ShmSectionRing.FLAG_EMPTY) == 0) {
+                            ShmSectionRing.PublishedSlot existing = shmRing.getActiveSlot(
+                                    dimId, key.chunkX(), key.sectionY(), key.chunkZ());
+                            ShmSectionEntry entry;
+                            if (existing != null) {
+                                entry = ShmSectionEntry.newBuilder()
+                                        .setDimId(dimId)
+                                        .setChunkX(key.chunkX())
+                                        .setSectionY(key.sectionY())
+                                        .setChunkZ(key.chunkZ())
+                                        .setSlotIndex(existing.slotIndex())
+                                        .setDataOffset(existing.dataOffset())
+                                        .setDataSize(existing.dataSize())
+                                        .setGeneration(existing.generation())
+                                        .setFlags(existing.flags())
+                                        .build();
+                            } else {
+                                entry = botManager.publishChunkSectionToShm(
+                                        shmRing, dimId, key, profile.getIncludeLight());
+                                if (entry != null && (entry.getFlags() & ShmSectionRing.FLAG_EMPTY) == 0) {
                                     extracted++;
                                 }
+                            }
+                            if (entry != null) {
+                                shmBatch.addSections(entry);
                             }
                         }
                     }
@@ -351,6 +394,37 @@ public final class SessionManager {
     public void onChunkUnloaded(String dimension, int chunkX, int chunkZ) {
         for (ClientSession session : sessions.values()) {
             session.evictChunk(dimension, chunkX, chunkZ);
+        }
+        if (shmRing != null) {
+            Integer dimId = dimensionIds.get(dimension);
+            if (dimId != null) {
+                List<ShmSectionRing.UnmappedSlot> unmapped =
+                        shmRing.unmapChunk(dimId, chunkX, chunkZ, lastServerTick);
+                if (!unmapped.isEmpty()) {
+                    ShmSectionBatch.Builder batch = ShmSectionBatch.newBuilder()
+                            .setServerTick(lastServerTick)
+                            .setBotId(0);
+                    for (ShmSectionRing.UnmappedSlot slot : unmapped) {
+                        batch.addSections(ShmSectionEntry.newBuilder()
+                                .setDimId(slot.dimId())
+                                .setChunkX(slot.chunkX())
+                                .setSectionY(slot.sectionY())
+                                .setChunkZ(slot.chunkZ())
+                                .setSlotIndex(slot.slotIndex())
+                                .setDataOffset(0L)
+                                .setDataSize(0)
+                                .setGeneration(slot.generation())
+                                .setFlags(ShmSectionRing.FLAG_UNMAPPED)
+                                .build());
+                    }
+                    byte[] payload = batch.build().toByteArray();
+                    for (ClientSession session : sessions.values()) {
+                        if (session.isOpen() && session.isAuthenticated() && session.supportsShm()) {
+                            session.sendReliable(Frame.push(MessageType.SHM_SECTION_BATCH, lastServerTick, payload));
+                        }
+                    }
+                }
+            }
         }
     }
 

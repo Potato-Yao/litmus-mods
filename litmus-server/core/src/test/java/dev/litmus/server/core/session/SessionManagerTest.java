@@ -158,8 +158,17 @@ class SessionManagerTest {
             manager.onServerTickEnd(2L);
             assertTrue(sink.sent.stream().noneMatch(f -> f.type() == MessageType.SHM_SECTION_BATCH));
 
-            // Unload chunk (0, 0) -> sections evicted and re-published on next tick
+            // Unload chunk (0, 0) -> sends FLAG_UNMAPPED immediately and re-publishes on next tick
+            sink.sent.clear();
             manager.onChunkUnloaded("minecraft:overworld", 0, 0);
+            List<Frame> unmapFrames = sink.sent.stream()
+                    .filter(f -> f.type() == MessageType.SHM_SECTION_BATCH)
+                    .toList();
+            assertEquals(1, unmapFrames.size());
+            ShmSectionBatch unmapBatch = ShmSectionBatch.parseFrom(unmapFrames.get(0).payload());
+            assertEquals(2, unmapBatch.getSectionsCount());
+            assertEquals(ShmSectionRing.FLAG_UNMAPPED, unmapBatch.getSections(0).getFlags());
+
             sink.sent.clear();
             manager.onServerTickEnd(3L);
             List<Frame> reloaded = sink.sent.stream()

@@ -329,6 +329,9 @@ public final class WorldDeltaCollector {
                 shmStateIdsScratch,
                 skyData,
                 blockData);
+        if (published == null) {
+            return null;
+        }
 
         return ShmSectionEntry.newBuilder()
                 .setDimId(dimId)
