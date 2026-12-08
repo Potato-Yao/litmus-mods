@@ -467,6 +467,8 @@ public final class WorldDeltaCollector {
                         .setPitch(e.getXRot())
                         .setHealth(health)
                         .setHeldItem(held)
+                        .setWidth(e.getBbWidth())
+                        .setHeight(e.getBbHeight())
                         .build());
             }
 

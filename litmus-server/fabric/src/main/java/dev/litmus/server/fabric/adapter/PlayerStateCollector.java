@@ -51,6 +51,7 @@ public final class PlayerStateCollector {
                 .setWorldTime(level.getGameTime())
                 .setDayTime(level.getDayTime())
                 .setBotId(botId)
+                .setEntityId(player.getId())
                 .setDimension(level.dimension().location().toString())
                 .setX(pos.x)
                 .setY(pos.y)
